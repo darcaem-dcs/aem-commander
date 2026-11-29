@@ -15,8 +15,15 @@ const DCS_GROUP_TASK = {
 };
 
 class MizPatcher {
+    
     constructor(absoluteFilePath) {
         this.mizFilePath = absoluteFilePath;
+        this.warnings = [];      // user-facing warnings of the last injection
+    }
+
+    warn(msg) {
+        logger.warn(msg);
+        this.warnings.push(msg);
     }
 
     getClosingBraceIndex(str, startIndex) {
@@ -455,6 +462,7 @@ class MizPatcher {
     }
 
     injectScripts(luaFiles, mediaFiles = [], civTemplates = [], settings = {}, kneeboardFiles = []) {
+        this.warnings = [];
         logger.info(`--- STARTING LUA SCRIPT & MEDIA INJECTION ---`);
         
         if (!fs.existsSync(this.mizFilePath)) return false;
@@ -952,6 +960,51 @@ class MizPatcher {
     }
 
     // ---------------------------------------------------------------------
+    // Loadouts (loadouts/loadouts.json, built by LoadoutExtractor)
+    // ---------------------------------------------------------------------
+
+    getLoadoutsJsonPath() {
+        const dir = app.isPackaged ? path.join(process.resourcesPath, 'loadouts') : path.join(__dirname, '..', 'loadouts');
+        return path.join(dir, 'loadouts.json');
+    }
+
+    loadLoadouts() {
+        const file = this.getLoadoutsJsonPath();
+        if (!fs.existsSync(file)) {
+            this.warn('Loadouts: loadouts.json not found, all aircraft templates use the default payload. Use Menu > Extract Loadouts first.');
+            return {};
+        }
+        try {
+            return JSON.parse(fs.readFileSync(file, 'utf8'));
+        } catch (err) {
+            this.warn(`Loadouts: loadouts.json could not be read (${err.message}), all aircraft templates use the default payload.`);
+            return {};
+        }
+    }
+
+    // Returns the raw Lua text '["payload"] = { ... }' for airframe + task, or null (and warns why)
+    findLoadout(loadouts, airframe, task, templateName) {
+        if (!loadouts || Object.keys(loadouts).length === 0) return null;   // catalog problem already reported once
+
+        const byType = loadouts[airframe];
+        if (!byType) {
+            this.warn(`Loadouts: no loadouts for airframe "${airframe}" (${templateName}). Created with the default payload.`);
+            return null;
+        }
+        const key = Object.keys(byType).find(k => k.toUpperCase() === String(task).toUpperCase());
+        const payload = key && byType[key];
+        if (!payload) {
+            this.warn(`Loadouts: "${airframe}" has no loadout for ${task} (${templateName}; available: ${Object.keys(byType).join(', ') || 'none'}). Created with the default payload.`);
+            return null;
+        }
+        if (!/^\s*\["payload"\]\s*=\s*\{/.test(payload)) {
+            this.warn(`Loadouts: the "${airframe}" ${task} loadout is malformed (${templateName}). Created with the default payload.`);
+            return null;
+        }
+        return payload.trim();
+    }
+
+    // ---------------------------------------------------------------------
     // CSAR templates
     // ---------------------------------------------------------------------
 
@@ -1098,7 +1151,7 @@ class MizPatcher {
     }
 
     // Builds a late-activation, single-unit aircraft group (raw Lua table text)
-    buildAircraftTemplate(t, ids) {
+    buildAircraftTemplate(t, ids, loadouts = {}) {
         const q = (s) => '"' + String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
         const num = (v) => (Number.isFinite(v) ? v : 0);
         const heli = t.category === 'helicopter';
@@ -1108,6 +1161,14 @@ class MizPatcher {
         const groupId = ++ids.group;
         const unitId = ++ids.unit;
         const task = DCS_GROUP_TASK[t.task] || 'CAP';
+        const defaultPayload = `["payload"] = {
+["pylons"] = {},
+["fuel"] = 99999,
+["flare"] = 60,
+["chaff"] = 60,
+["gun"] = 100,
+}`;
+        const payloadLua = this.findLoadout(loadouts, t.type, t.task, t.templateName) || defaultPayload;
 
         return `{
 ["lateActivation"] = true,
@@ -1158,13 +1219,7 @@ class MizPatcher {
 ["psi"] = ${-num(t.heading)},
 ["onboard_num"] = "010",
 ${t.livery ? `["livery_id"] = ${q(t.livery)},` : ''}
-["payload"] = {
-["pylons"] = {},
-["fuel"] = 99999,
-["flare"] = 60,
-["chaff"] = 60,
-["gun"] = 100,
-},
+${payloadLua},
 },
 },
 }`;
@@ -1244,7 +1299,8 @@ ${t.livery ? `["livery_id"] = ${q(t.livery)},` : ''}
         scan.skipped.forEach(s => logger.warn(`Static templates: skipped ${s.name} (${s.reason})`));
 
         const ids = this.getMaxIds(missionText);
-        const plan = new Map(); // "side|countryId|category" -> { side, countryId, category, groups: [] }
+        const loadouts = scan.templates.some(t => t.category !== 'vehicle') ? this.loadLoadouts() : {};
+        const plan = new Map();
 
         for (const t of scan.templates) {
             if (missionText.includes(`["name"] = "${t.templateName}"`)) {
@@ -1253,7 +1309,9 @@ ${t.livery ? `["livery_id"] = ${q(t.livery)},` : ''}
             }
             const key = `${t.side}|${t.countryId}|${t.category}`;
             if (!plan.has(key)) plan.set(key, { side: t.side, countryId: t.countryId, category: t.category, groups: [] });
-            plan.get(key).groups.push( t.category === 'vehicle' ? this.buildGroundTemplate(t, ids) : this.buildAircraftTemplate(t, ids));
+            plan.get(key).groups.push(t.category === 'vehicle'
+                ? this.buildGroundTemplate(t, ids)
+                : this.buildAircraftTemplate(t, ids, loadouts));
         }
 
         const fallback = { blue: { id: 2, name: 'USA' }, red: { id: 0, name: 'Russia' } };

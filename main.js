@@ -1064,7 +1064,7 @@ PERSISTENCE_KEYWORD = "${settings.modulePersist ? settings.persistKeyword : 'DO_
 
     if (outputPath) {
         logger.info(`Successfully injected AEM Commander scripts. Original: ${selectedMiz} | Output: ${outputPath}`);
-        return { success: true, fileName: path.basename(outputPath) };
+        return { success: true, fileName: path.basename(outputPath), warnings: patcher.warnings };
     } else {
         return { success: false };
     }

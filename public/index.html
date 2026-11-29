@@ -1895,12 +1895,13 @@
             validationErrorMsg.style.display = 'flex';
         }
 
-        function showFeedback(message, isSuccess) {
+        function showFeedback(message, isSuccess, duration = 5000) {
             const feedbackEl = document.getElementById('injectionFeedbackMsg');
             const iconEl = document.getElementById('injectionFeedbackIcon');
             const textEl = document.getElementById('injectionFeedbackText');
             
             feedbackEl.style.display = 'flex';
+            feedbackEl.style.whiteSpace = 'pre-line';
             textEl.innerText = message;
             
             if (isSuccess) {
@@ -1915,10 +1916,11 @@
                 iconEl.className = 'fa-solid fa-triangle-exclamation';
             }
 
-            // Automatically hide the banner after 5 seconds
-            setTimeout(() => {
+            // Automatically hide the banner
+            clearTimeout(showFeedback._timer);
+            showFeedback._timer = setTimeout(() => {
                 feedbackEl.style.display = 'none';
-            }, 5000);
+            }, duration);
         }
 		
 		window.electronAPI.onLogMessage((message, type) => { addLog(message, type); });
@@ -2383,11 +2385,21 @@
             loadingOverlay.style.display = 'none';
 
             if (result && result.success) {
+                const warnings = result.warnings || [];
                 addLog(`Scripts successfully injected into ${result.fileName}`, 'success');
-                showFeedback(`Scripts successfully injected into ${result.fileName}!`, true);
+                warnings.forEach(w => addLog(w, 'error'));
                 updateActiveMissionDisplay(`Target File: ${result.fileName}`);
                 if (currentFlow === 'configure') {
                     btnSelectStart.disabled = false;
+                }
+
+                if (warnings.length === 0) {
+                    showFeedback(`Scripts successfully injected into ${result.fileName}!`, true);
+                } else {
+                    const MAX_SHOWN = 8;
+                    const shown = warnings.slice(0, MAX_SHOWN).map(w => '• ' + w);
+                    if (warnings.length > MAX_SHOWN) shown.push(`...and ${warnings.length - MAX_SHOWN} more (see Menu > View Log).`);
+                    showFeedback(`Injected into ${result.fileName} with ${warnings.length} warning(s):\n${shown.join('\n')}`, false, 30000);
                 }
             } else {
                 addLog('Script injection failed or cancelled.', 'error');
