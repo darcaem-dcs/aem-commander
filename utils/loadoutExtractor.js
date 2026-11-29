@@ -1,25 +1,66 @@
 const fs = require('fs');
 const AdmZip = require('adm-zip');
+const CivExtractor = require('./civExtractor.js'); // reuse the Lua table helpers
+
+const PREFIX = 'AEM_LOADOUT__';
+// Fallback for names that use a single "_" (e.g. "AEM_LOADOUT__Mi-24V_CAS")
+const KNOWN_ROLES = [
+    'INTERCEPT', 'CAP', 'SEAD', 'CAS', 'STRIKE', 'ANTI-SHIP', 'ESCORT', 'CSAR', 'ASSAULT',
+    'TRANSPORT_TROOPS', 'TRANSPORT_LOGISTICS', 'TRANSPORT', 'FIRE_SUPPORT', 'BALLISTIC', 'RUNWAY'
+];
 
 class LoadoutExtractor {
-    
+
+    // "AEM_LOADOUT__F-16C_50__CAS-1" -> "CAS"   |   "AEM_LOADOUT__Mi-24V_CAS" -> "CAS"
+    static parseRole(name) {
+        if (!name.startsWith(PREFIX)) return null;
+        const rest = name.substring(PREFIX.length);
+        const parts = rest.split('__');
+        let role = parts.pop().trim();
+        if (parts.length === 0) {
+            const m = role.match(new RegExp(`(?:^|_)(${KNOWN_ROLES.join('|')})(?:-\\d+)?$`));
+            if (m) role = m[1];
+        }
+        role = role.replace(/-\d+$/, '');          // unit suffix: CAS-1, CAS-2...
+        return role || null;
+    }
+
+    /**
+     * Given the table that owns ["name"] = AEM_LOADOUT..., returns { airframe, payload } or null.
+     * The table can be a GROUP (the loadout is in its first unit) or a UNIT.
+     * Only DIRECT fields are read, so waypoints ("Turning Point") can never be mistaken for the airframe.
+     */
+    static readUnit(block) {
+        let unit = block;
+        const unitsTbl = CivExtractor.getTopLevelField(block, 'units');
+        if (unitsTbl) {
+            const units = CivExtractor.getChildTables(unitsTbl);
+            if (units.length === 0) return null;
+            unit = units[0];
+        }
+        const airframe = CivExtractor.getTopLevelField(unit, 'type');
+        const payloadTbl = CivExtractor.getTopLevelField(unit, 'payload');
+        if (!airframe || !payloadTbl) return null;
+        return { airframe, payload: `["payload"] = ${payloadTbl}` };
+    }
+
     static extractFromMaster(mizPath, outputPath) {
         const zip = new AdmZip(mizPath);
         const missionEntry = zip.getEntry('mission');
         if (!missionEntry) throw new Error("Invalid .miz file (no mission file found).");
-        
+
         const missionText = zip.readAsText(missionEntry, 'utf8');
         const loadouts = {};
-        let nameMappings = []; 
+        const nameMappings = [];
 
-        // 1A. Check mission file directly (Non-localized)
+        // 1A. Mission file directly (non-localized)
         const directRegex = /\["name"\]\s*=\s*"(AEM_LOADOUT_[^"]+)"/g;
         let match;
         while ((match = directRegex.exec(missionText)) !== null) {
             nameMappings.push({ key: match[1], name: match[1] });
         }
 
-        // 1B. Check dictionary file (Localized)
+        // 1B. Dictionary file (localized)
         const dictEntry = zip.getEntry('l10n/DEFAULT/dictionary');
         if (dictEntry) {
             const dictText = zip.readAsText(dictEntry, 'utf8');
@@ -29,63 +70,32 @@ class LoadoutExtractor {
             }
         }
 
-        // 2. Iterate through all found mappings and locate them in the mission text
+        // 2. Locate every owner table of those names
         nameMappings.forEach(mapping => {
-            // Extract the role as the very last token after the last "__"
-            const nameParts = mapping.name.split('__');
-            const role = nameParts.pop().trim(); // Pops the last element (e.g., "CAP")
-            
-            if (!role || role.includes("AEM_LOADOUT")) return; 
+            const role = this.parseRole(mapping.name);
+            if (!role) return;
 
             const searchStr = `["name"] = "${mapping.key}"`;
             let nameIdx = missionText.indexOf(searchStr);
-            
+
             while (nameIdx !== -1) {
-                // Backtrack to find the '{' that opens this specific unit/group block
-                let unitStart = -1;
-                let braces = 0;
+                let start = -1, braces = 0;
                 for (let i = nameIdx; i >= 0; i--) {
                     if (missionText[i] === '}') braces++;
                     if (missionText[i] === '{') braces--;
-                    if (braces === -1) {
-                        unitStart = i;
-                        break;
-                    }
+                    if (braces === -1) { start = i; break; }
                 }
-
-                if (unitStart !== -1) {
-                    const unitEnd = this.getClosingBraceIndex(missionText, unitStart);
-                    if (unitEnd !== -1) {
-                        const unitBlock = missionText.substring(unitStart, unitEnd + 1);
-
-                        // Extract the exact DCS aircraft type directly from the block
-                        const typeMatch = unitBlock.match(/\["type"\]\s*=\s*"([^"]+)"/);
-                        if (typeMatch) {
-                            const airframe = typeMatch[1]; // e.g., "FA-18C_hornet"
-
-                            // Find the payload table inside this isolated block
-                            const payloadIdx = unitBlock.search(/\["payload"\]\s*=\s*\{/);
-                            if (payloadIdx !== -1) {
-                                const payloadStart = unitBlock.indexOf('{', payloadIdx);
-                                const payloadEnd = this.getClosingBraceIndex(unitBlock, payloadStart);
-                                
-                                if (payloadStart !== -1 && payloadEnd !== -1) {
-                                    // Extract exactly: ["payload"] = { ... }
-                                    const payloadStr = unitBlock.substring(payloadIdx, payloadEnd + 1); 
-
-                                    if (!loadouts[airframe]) loadouts[airframe] = {};
-                                    
-                                    // Save it (favoring the longest string if we hit Group and Unit duplicates)
-                                    if (!loadouts[airframe][role] || loadouts[airframe][role].length < payloadStr.length) {
-                                        loadouts[airframe][role] = payloadStr;
-                                    }
-                                }
-                            }
+                if (start !== -1) {
+                    const end = this.getClosingBraceIndex(missionText, start);
+                    if (end !== -1) {
+                        const info = this.readUnit(missionText.substring(start, end + 1));
+                        if (info) {
+                            if (!loadouts[info.airframe]) loadouts[info.airframe] = {};
+                            const cur = loadouts[info.airframe][role];
+                            if (!cur || cur.length < info.payload.length) loadouts[info.airframe][role] = info.payload;
                         }
                     }
                 }
-                
-                // Find next occurrence (in case of duplicate keys or unit/group collisions)
                 nameIdx = missionText.indexOf(searchStr, nameIdx + searchStr.length);
             }
         });
@@ -96,13 +106,9 @@ class LoadoutExtractor {
     }
 
     static getClosingBraceIndex(text, startIndex) {
-        let braces = 1;
-        let inString = false;
-        let escape = false;
-
+        let braces = 1, inString = false, escape = false;
         for (let i = startIndex + 1; i < text.length; i++) {
-            let char = text[i];
-            
+            const char = text[i];
             if (inString) {
                 if (escape) escape = false;
                 else if (char === '\\') escape = true;
@@ -112,7 +118,6 @@ class LoadoutExtractor {
                 else if (char === '{') braces++;
                 else if (char === '}') braces--;
             }
-
             if (braces === 0) return i;
         }
         return -1;
