@@ -60,7 +60,7 @@ class AvailableUnit {
 
 class EnemyDetected {
 
-	constructor(name, type, category, lat, lon, threat, heading, threat_score) {
+	constructor(name, type, category, lat, lon, threat, heading, threat_score, unit_type) {
 		this.name = name;
 		this.type = type;
 		this.category = category;
@@ -69,6 +69,7 @@ class EnemyDetected {
 		this.threat = threat;
 		this.heading = heading;
 		this.threat_score = threat_score || 0;
+		this.unit_type = unit_type || '';
 	}
 
 }
@@ -121,7 +122,8 @@ class CoalitionArmedForces {
         this.enemyGroups = dataArray.map(item => new EnemyDetected(
             item.id, item.type, item.category, 
             item.location.lat, item.location.long, item.threat, item.heading,
-            item.threat_score || 0
+            item.threat_score || 0,
+			item.unit_type
         ));
     }
 	

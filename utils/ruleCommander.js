@@ -6,6 +6,20 @@
 //   - goal.history     : how earlier flights ended; a task that was lost twice recently is paused for a while
 //   - goal.state       : LOCKED / COMPLETED goals never reach this planner (actionableGoals filters them)
 const { actionableGoals, centroid } = require('./briefBuilder.js');
+const { computeSectors, pointInBorder, DEFAULTS: GEO } = require('./borderSectors.js');
+const { samRangeKm } = require('./samRanges.js');
+const logger = require('./log.js');
+
+const BORDER_CAP_DEFAULTS = {
+    ...GEO,
+    peacetimeCaps: 0,                       // GREEN budget (0 = none); never crosses the border either
+    budgetNone: 2, budgetYellow: 2, budgetHold: 4, budgetWar: 6,   // simultaneous border CAP flights per posture
+    reactiveMax: 2, reactKm: 150, reactNearKm: 60, reactClosingKm: 5, reactConfirmCycles: 2,
+    coverKm: 40,
+    pendingMs: 10 * 60000, minOnStationMs: 15 * 60000, standDownMs: 30 * 60000,
+    samAware: true, samMargin: 1.0,
+    weights: { airbase: 1, goal: 1, contact: 1, length: 1 }
+};
 
 const AIR_THREATS = new Set(['CAP', 'STRIKE', 'ATTACK_HELO', 'BOMBER']);
 const GROUND_THREATS = new Set(['ARMOR', 'ARTILLERY', 'AAA', 'SAM', 'GROUND']);
@@ -13,10 +27,16 @@ const LOSS_WINDOW_MS = 10 * 60 * 1000;   // flights lost on a goal within this w
 const MAX_RECENT_LOSSES = 2;
 
 class RuleCommander {
+    
     constructor() {
         this.cycle = 0;
-        this.intercepted = {};   // enemyId -> cycle (intruders are not goals)
-        this.homeCapCycle = -99;
+        this.intercepted = {};
+        this.sectorState = {};
+        this.stoodDown = new Set();
+        this.deniedNoted = new Set();
+        this._sectorCache = { sig: null, sectors: [] };
+        this._noSectorNoted = false;
+        this.sectorStatus = {};
     }
 
     plan(ctx) {
@@ -31,21 +51,27 @@ class RuleCommander {
         const slots = () => maxNew - actions.length;
         const activeCap = (forces.activeGroups || []).filter(g => (g.mission || []).includes('CAP')).length;
 
-        const pick = (task, lat, lon, n) => {
+        const pick = (task, lat, lon, n, keep) => {
             if (forbidden.has(task)) return null;
-            const c = (forces.availableUnits || []).filter(u => !used.has(u.name) && (u.missions || []).some(m => m.toUpperCase() === task));
+            const c = (forces.availableUnits || []).filter(u => !used.has(u.name) &&
+                (u.missions || []).some(m => m.toUpperCase() === task) && (!keep || keep(u)));
             if (!c.length) return null;
             c.sort((a, b) => dist(a.lat, a.lon, lat, lon) - dist(b.lat, b.lon, lat, lon));
             const first = c[0];
             const same = c.filter(u => u.type === first.type && u.airbase === first.airbase);
             return same.slice(0, first.category === 'Air' ? 2 : n);
         };
+
+        // Border CAPs never take the last interceptor flight
+        const interceptPool = (forces.availableUnits || []).filter(u => (u.missions || []).some(m => m.toUpperCase() === 'INTERCEPT')).length;
+        const spare = u => interceptPool > 2 || !(u.missions || []).some(m => m.toUpperCase() === 'INTERCEPT');
+
         const commit = us => us.forEach(u => used.add(u.name));
         const release = us => us.forEach(u => used.delete(u.name));
         const push = (task, us, tgt) => {
             commit(us);
             actions.push({ action_type: 'new', task, unit_names: us.map(u => u.name),
-                target_area: { lat: tgt.lat, long: tgt.lon }, target_name: tgt.name, reference_entity: tgt.ref, rationale: tgt.why });
+                target_area: { lat: tgt.lat, long: tgt.lon }, target_name: tgt.name, reference_entity: tgt.ref, rationale: tgt.why, cap: tgt.cap });
         };
         const near = (g, classes, km) => (forces.enemyGroups || [])
             .filter(e => classes.has(e.threat) && dist(e.lat, e.lon, g.lat, g.lon) <= km);
@@ -70,12 +96,8 @@ class RuleCommander {
             if (us) { push('INTERCEPT', us, { name: `intruder-${e.name}`, lat: e.lat, lon: e.lon, ref: e.name, why: `Intruder ${e.threat} inside our territory` }); this.intercepted[e.name] = this.cycle; }
         }
 
-        // 2. Keep one defensive CAP flight over the homeland
-        const c = centroid(territory.border);
-        if (activeCap === 0 && c && slots() > 0 && this.cycle - this.homeCapCycle > 4) {
-            const us = pick('CAP', c.lat, c.lon, 2);
-            if (us) { push('CAP', us, { name: 'HOME_DEFENSE', lat: c.lat, lon: c.lon, why: 'No active CAP: establish home air defence' }); this.homeCapCycle = this.cycle; }
-        }
+        // 2. Border CAPs (replaces the old single HOME_DEFENSE CAP)
+        this._borderCaps(ctx, { now, dist, slots, pick, push, actions, notes, spare }); 
 
         // 3. Goals by priority (locked, completed and posture-forbidden goals are already filtered out)
         const goals = actionableGoals(targets, posture, 6);
@@ -145,6 +167,142 @@ class RuleCommander {
             ? `Rule-based HQ: ${actions.map(a => `${a.task}${a.target_name ? ' -> ' + a.target_name : ''}`).join('; ')}.` + (notes.length ? ' Gaps: ' + notes.join('; ') + '.' : '')
             : 'Rule-based HQ: situation nominal, no new orders.' + (notes.length ? ' Gaps: ' + notes.join('; ') + '.' : '');
         return { mission_log, actions };
+        
+    }
+
+    _budget(level, cfg) {
+        const b = { NONE: cfg.budgetNone, GREEN: cfg.peacetimeCaps, YELLOW: cfg.budgetYellow, RED_HOLD: cfg.budgetHold, RED_WAR: cfg.budgetWar };
+        return b[level] ?? cfg.budgetNone;
+    }
+
+    _sectors(ctx, cfg) {
+        let sectors = ctx.sectors;
+        if (!Array.isArray(sectors)) {
+            const geo = Object.fromEntries(Object.keys(GEO).map(k => [k, cfg[k]]));
+            sectors = computeSectors(ctx.territory.border, ctx.enemyBorder, geo);
+        }
+        const sig = JSON.stringify(sectors.map(s => [s.id, s.station, s.zone.length]));
+        if (sig !== this._sectorCache.sig) {
+            this._sectorCache = { sig, sectors };
+            this.sectorState = {};
+            this.deniedNoted.clear();
+            this._noSectorNoted = false;
+            logger.info(`[borderCap] ${sectors.length} sector(s): ` +
+                sectors.map(s => `${s.id} ${s.lengthKm}km hdg ${s.heading} leg ${s.leg_nm}nm @${s.station.lat},${s.station.lon}`).join(' | '));
+        }
+        return sectors;
+    }
+
+    _enemyBases(ctx) {
+        const code = ctx.side === 'red' ? 2 : 1;                       // DCS coalition ids: red = 1, blue = 2
+        return (ctx.airbases || []).filter(b => b.coalition === code ||
+            ((b.coalition !== 1 && b.coalition !== 2) && ctx.enemyBorder && pointInBorder(b.lat, b.lon, ctx.enemyBorder)));
+    }
+
+    _borderCaps(ctx, h) {
+        const { forces, territory, posture } = ctx;
+        const user = (ctx.opts && ctx.opts.borderCap) || {};
+        const cfg = { ...BORDER_CAP_DEFAULTS, ...user, weights: { ...BORDER_CAP_DEFAULTS.weights, ...(user.weights || {}) } };
+        const level = (posture && posture.level) || 'NONE';
+        const sectors = this._sectors(ctx, cfg);
+        if (!sectors.length) {
+            this.sectorStatus = {};
+            if (!this._noSectorNoted) {
+                this._noSectorNoted = true;
+                h.notes.push('no active border sectors (borders not adjacent, or enemy border unknown): no border CAPs');
+            }
+            return;
+        }
+
+        const now = h.now, w = cfg.weights;
+        const budget = this._budget(level, cfg);
+        const air = (forces.enemyGroups || []).filter(e => e.category === 'Air' && AIR_THREATS.has(e.threat));
+        const sams = cfg.samAware ? (forces.enemyGroups || []).filter(e => e.threat === 'SAM') : [];
+        const bases = this._enemyBases(ctx);
+        const goals = ((ctx.targets && ctx.targets.targets) || []).filter(g => !g.locked);
+        const capGroups = (forces.activeGroups || []).filter(g => (g.mission || []).some(m => String(m).toUpperCase() === 'CAP'));
+
+        const rows = sectors.map(s => {
+            const st = this.sectorState[s.id] || (this.sectorState[s.id] =
+                { hits: 0, minDist: Infinity, contactAt: 0, launchedAt: 0, reactive: false, launched: false });
+
+            // Reactive trigger: military air contacts near this sector, confirmed over several cycles and approaching
+            const near = air.map(e => h.dist(e.lat, e.lon, s.station.lat, s.station.lon)).filter(d => d <= cfg.reactKm);
+            const minDist = near.length ? Math.min(...near) : Infinity;
+            const closing = minDist <= cfg.reactNearKm || minDist < st.minDist - cfg.reactClosingKm;
+            st.hits = near.length ? st.hits + 1 : 0;
+            const confirmed = st.hits >= cfg.reactConfirmCycles && closing;
+            st.minDist = minDist;
+            if (confirmed) st.contactAt = now;
+
+            // Coverage: a CAP already on station, or one launched recently (climb-out)
+            let group = null, bd = cfg.coverKm;
+            capGroups.forEach(g => { const d = h.dist(g.lat, g.lon, s.station.lat, s.station.lon); if (d <= bd) { bd = d; group = g; } });
+            const pending = now - st.launchedAt < cfg.pendingMs;
+            const covered = !!group || pending;
+            if (!covered) st.launched = false;
+
+            // Known SAM envelopes
+            const sam = sams.find(e => { const r = samRangeKm(e.unit_type) * cfg.samMargin; return s.path.some(p => h.dist(e.lat, e.lon, p.lat, p.lon) <= r); });
+            if (sam && !this.deniedNoted.has(s.id)) {
+                this.deniedNoted.add(s.id);
+                h.notes.push(`${s.id} denied: station inside the envelope of ${sam.name} (${sam.unit_type || 'SAM'})`);
+            }
+
+            // Priority score
+            const baseKm = bases.length ? Math.min(...bases.map(b => h.dist(b.lat, b.lon, s.station.lat, s.station.lon))) : null;
+            const airbaseTerm = baseKm === null ? 0 : 100 / (1 + baseKm / 60);
+            const goalTerm = Math.min(50, goals.filter(g => h.dist(g.lat, g.lon, s.station.lat, s.station.lon) <= 60)
+                .reduce((a, g) => a + (g.priority || 1) * 5, 0));
+            const contactTerm = confirmed ? 60 : (minDist < Infinity ? 25 : 0);
+            const lengthTerm = Math.min(1, s.lengthKm / (cfg.maxLegNm * 1.852)) * 10;
+            const score = w.airbase * airbaseTerm + w.goal * goalTerm + w.contact * contactTerm + w.length * lengthTerm;
+
+            return { s, st, group, covered, denied: !!sam, confirmed, score };
+        }).sort((a, b) => b.score - a.score);
+
+        // Sectors we want covered: the top ones by budget, plus any with a recent confirmed contact
+        const wanted = new Set(rows.filter(r => !r.denied).slice(0, budget).map(r => r.s.id));
+        rows.forEach(r => { if (r.st.contactAt && now - r.st.contactAt < cfg.standDownMs) wanted.add(r.s.id); });
+
+        // Launch
+        let covered = rows.filter(r => r.covered).length;
+        let reactiveCovered = rows.filter(r => r.covered && r.st.reactive).length;
+        for (const r of rows) {
+            if (r.covered || r.denied) continue;
+            if (h.slots() <= 0) break;
+            const budgetOk = covered < budget;
+            const reactiveOk = r.confirmed && reactiveCovered < cfg.reactiveMax;
+            if (!budgetOk && !reactiveOk) continue;
+
+            const us = h.pick('CAP', r.s.station.lat, r.s.station.lon, 2, h.spare);
+            if (!us) { h.notes.push(`no CAP reserve for ${r.s.id}`); break; }
+            h.push('CAP', us, {
+                name: r.s.id, lat: r.s.station.lat, lon: r.s.station.lon,
+                why: budgetOk ? `Border CAP (${level} posture)` : 'Reactive border CAP: confirmed air contacts approaching',
+                cap: { heading: r.s.heading, leg_nm: r.s.leg_nm, altitude_ft: 22000 + (r.s.index % 3) * 2000, zone: r.s.zone }
+            });
+            Object.assign(r.st, { launchedAt: now, launched: true, reactive: !budgetOk });
+            covered++;
+            r.covered = true;
+            if (!budgetOk) reactiveCovered++;
+            logger.info(`[borderCap] launching ${r.s.id} (score ${Math.round(r.score)}, ${budgetOk ? 'budget' : 'reactive'})`);
+        }
+
+        // Stand down: only in non-war postures, only CAPs we launched, only after a minimum time on station
+        if (level !== 'RED_WAR' && level !== 'RED_HOLD') {
+            rows.forEach(r => {
+                if (!r.group || !r.st.launched || wanted.has(r.s.id) || this.stoodDown.has(r.group.name)) return;
+                if (now - r.st.launchedAt < cfg.minOnStationMs) return;
+                this.stoodDown.add(r.group.name);
+                h.actions.push({ action_type: 'existing', task: 'RTB', group_name: r.group.name, rationale: `Stand down ${r.s.id}: no confirmed threat` });
+            });
+        }
+
+        this.sectorStatus = Object.fromEntries(rows.map(r => [r.s.id, {
+            score: Math.round(r.score), covered: r.covered, denied: r.denied, wanted: wanted.has(r.s.id),
+            confirmed: r.confirmed, reactive: !!r.st.reactive, group: r.group ? r.group.name : null, level
+        }]));
     }
 }
 

@@ -70,6 +70,14 @@ function validateActions(actions, ctx) {
         if (hasTarget) out.target_area = { lat, long: lon };
         if (a.target_name) out.target_name = a.target_name;
         if (a.reference_entity) out.reference_entity = a.reference_entity;
+        if (a.task === 'CAP' && raw.cap && typeof raw.cap === 'object') {
+            const c = raw.cap, num = v => (Number.isFinite(Number(v)) ? Number(v) : undefined);
+            out.cap = {
+                heading: num(c.heading), leg_nm: num(c.leg_nm), altitude_ft: num(c.altitude_ft),
+                zone: (Array.isArray(c.zone) ? c.zone : []).map(p => ({ lat: Number(p.lat), lon: Number(p.lon) }))
+                    .filter(p => Number.isFinite(p.lat) && Number.isFinite(p.lon))
+            };
+        }
 
         // Ground units entering enemy territory must route through a border crossing, if any exists
         const fixRoute = (startLat, startLon) => {

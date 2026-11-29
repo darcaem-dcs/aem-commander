@@ -529,6 +529,7 @@ local function AEM_ConnectTCP()
         timer.scheduleFunction(ExportOrderOfBattle, nil, timer.getTime() + 1)
         timer.scheduleFunction(ExportGoals, nil, timer.getTime() + 2)
         timer.scheduleFunction(ExportBorders, nil, timer.getTime() + 3)
+        timer.scheduleFunction(ExportAirbases, nil, timer.getTime() + 4)
     end
 end
 
@@ -1314,6 +1315,23 @@ function ExportBorders()
     messageToAll("AEM: Borders Exported", 15)
 end
 
+function ExportAirbases()
+    local list = {}
+    if world and world.getAirbases then
+        for _, ab in pairs(world.getAirbases()) do
+            local ok, entry = pcall(function()
+                if not ab:isExist() then return nil end
+                local desc = ab:getDesc()
+                if not desc or desc.category ~= 0 then return nil end   -- airdromes only
+                local lat, lon = COORDINATE:NewFromVec3(ab:getPoint()):GetLLDDM()
+                return { name = ab:getName(), lat = lat, lon = lon, coalition = ab:getCoalition() }
+            end)
+            if ok and entry then table.insert(list, entry) end
+        end
+    end
+    SendToNode("AIRBASES", "ALL", list)
+end
+
 -- ======================================================================
 -- ISR (Intelligence, Surveillance, Reconnaissance)
 --
@@ -1577,7 +1595,8 @@ local function ProcessIntelData(intelObject, detectorSide, targetSide, timeNow)
             heading = math.floor(heading),
 			threat = threatClass,
             threat_score = math.floor(threatScore),
-            timestamp = timeNow
+            timestamp = timeNow,
+            unit_type = firstUnit and firstUnit:GetTypeName() or ""
         }
         
         table.insert(jsonArray, contactData)
@@ -1612,7 +1631,8 @@ local function GetKnownSAMs(SamSet, targetCoalitionStr, detectorSideStr, timeNow
                 heading = 0,
                 threat = "SAM",
                 threat_score = 30 + unitCount, -- Misma escala de puntos que en ProcessIntelData
-                timestamp = timeNow
+                timestamp = timeNow,
+                unit_type = firstUnit:GetTypeName()
             })
         end
     end)
@@ -3225,7 +3245,8 @@ local function SpawnAndTask(action, spawnTemplate, spawnAirbase, coalitionStr, p
                 target_area = action.target_area,
                 target_name = action.target_name,
                 reference_entity = action.reference_entity,
-                route_via = action.route_via
+                route_via = action.route_via,
+                cap = action.cap
             }
         }
 
@@ -3241,6 +3262,8 @@ local function SpawnAndTask(action, spawnTemplate, spawnAirbase, coalitionStr, p
             -- Forzar a que usen sus Pods de ECM
             NewGroup:SetOption(AI.Option.Air.id.ECM_USING, AI.Option.Air.val.ECM_USING.USE_IF_DETECTED_LOCK_BY_RADAR)
             
+            NewGroup:SetOption(AI.Option.Air.id.REACTION_ON_THREAT, AI.Option.Air.val.REACTION_ON_THREAT.EVADE_FIRE)
+
             -- Inicializar MOOSE FlightGroup SOLAMENTE para unidades aéreas
             FlightGroup = FLIGHTGROUP:New(NewGroup)
         end
@@ -3281,7 +3304,7 @@ local function SpawnAndTask(action, spawnTemplate, spawnAirbase, coalitionStr, p
 		else
         
 			if taskType == "CAP" or taskType == "ESCORT" then
-				combatMission = missionCAP(zoneName, targetCoord, FlightGroup)
+				combatMission = missionCAP(zoneName, targetCoord, FlightGroup, action.cap)
 			elseif taskType == "INTERCEPT" then
 				combatMission = missionIntercept(zoneName, targetCoord, action.reference_entity)
 			elseif taskType == "CAS" then
@@ -3303,6 +3326,9 @@ local function SpawnAndTask(action, spawnTemplate, spawnAirbase, coalitionStr, p
 				if taskType == "INTERCEPT" then
 					FlightGroup:AddWaypoint(targetCoord, speed, nil, altitude, true)
 					FlightGroup:AddMission(combatMission)
+                elseif action.cap then
+                    -- border CAP: go straight to the station, no rendezvous package
+                    FlightGroup:AddMission(combatMission)
 				else
 					-- SISTEMA DE OLEADAS (WAVES)
 					local basePkgKey = action.target_name or string.format("TGT_%.0f_%.0f", targetLat, targetLon)
@@ -3478,6 +3504,7 @@ function ProcessAIOrders(actions, coalitionStr)
                                 NewGroup:CommandSetUnlimitedFuel(UNLIMITED_FUEL)
                                 NewGroup:SetOption(AI.Option.Air.id.FLARE_USING, AI.Option.Air.val.FLARE_USING.AGAINST_FIRED_MISSILE)
                                 NewGroup:SetOption(AI.Option.Air.id.ECM_USING, AI.Option.Air.val.ECM_USING.USE_IF_DETECTED_LOCK_BY_RADAR)
+                                NewGroup:SetOption(AI.Option.Air.id.REACTION_ON_THREAT, AI.Option.Air.val.REACTION_ON_THREAT.EVADE_FIRE)
                             end
                             
                             local targetCoord = COORDINATE:NewFromLLDD(pData.orders.target_area.lat, pData.orders.target_area.long)
@@ -3489,7 +3516,7 @@ function ProcessAIOrders(actions, coalitionStr)
                                 local FlightGroup = FLIGHTGROUP:New(NewGroup)
                                 local combatMission = nil
                                 
-                                if task == "CAP" or task == "ESCORT" then combatMission = missionCAP(zoneName, targetCoord, FlightGroup)
+                                if task == "CAP" or task == "ESCORT" then combatMission = missionCAP(zoneName, targetCoord, FlightGroup, action.cap)
                                 elseif task == "INTERCEPT" then combatMission = missionIntercept(zoneName, targetCoord, pData.orders.reference_entity)
                                 elseif task == "CAS" then combatMission = missionCAS(zoneName, targetCoord)
                                 elseif task == "SEAD" then combatMission = missionSEAD(zoneName, targetCoord, FlightGroup)
@@ -3641,7 +3668,8 @@ function ProcessAIOrders(actions, coalitionStr)
                                 target_area = action.target_area,
                                 target_name = action.target_name,
                                 reference_entity = action.reference_entity,
-                                route_via = action.route_via
+                                route_via = action.route_via,
+                                cap = action.cap
                             }
                         end
                         
@@ -3657,7 +3685,7 @@ function ProcessAIOrders(actions, coalitionStr)
 							local combatMission = nil
 						
 							if taskType == "CAP" or taskType == "ESCORT" then
-								combatMission = missionCAP(zoneName, targetCoord, FlightGroup)
+								combatMission = missionCAP(zoneName, targetCoord, FlightGroup, action.cap)
 							elseif taskType == "INTERCEPT" then
 								combatMission = missionIntercept(zoneName, targetCoord, action.reference_entity)
 							elseif taskType == "CAS" then
@@ -3696,17 +3724,31 @@ function ProcessAIOrders(actions, coalitionStr)
     end
 end
 
-function missionCAP(zoneName, targetCoord, flightGroup)
-	local altitude = math.random(18000, 28000)
+function missionCAP(zoneName, targetCoord, flightGroup, cap)
+	local altitude = (cap and cap.altitude_ft) or math.random(18000, 28000)
 	local speed = 420
-	local combatMission = AUFTRAG:NewCAP(ZONE_RADIUS:New(zoneName, targetCoord:GetVec2(), 60000), altitude, speed, targetCoord)
-						
+	local combatMission
+
+	if cap and cap.zone and #cap.zone >= 3 and cap.heading and cap.leg_nm then
+		-- Border CAP: racetrack along the border, engagement zone limited to our side
+		local pts = {}
+		for _, p in ipairs(cap.zone) do
+			table.insert(pts, COORDINATE:NewFromLLDD(p.lat, p.lon):GetVec2())
+		end
+		local zone = ZONE_POLYGON:NewFromPointsArray(zoneName, pts)
+		-- the racetrack starts at the coordinate and extends along the heading: shift it back so targetCoord is its centre
+		local startCoord = targetCoord:Translate(UTILS.NMToMeters(cap.leg_nm) / 2, (cap.heading + 180) % 360)
+		combatMission = AUFTRAG:NewCAP(zone, altitude, speed, startCoord, cap.heading, cap.leg_nm)
+	else
+		combatMission = AUFTRAG:NewCAP(ZONE_RADIUS:New(zoneName, targetCoord:GetVec2(), 60000), altitude, speed, targetCoord)
+	end
+
 	-- Hold over the target instead of RTB if task ends for any reasson
 	function combatMission:OnAfterDone(From, Event, To)
 		local holdMission = AUFTRAG:NewORBIT(targetCoord, altitude, speed)
 		flightGroup:AddMission(holdMission)
 	end
-	
+
 	return combatMission
 end
 

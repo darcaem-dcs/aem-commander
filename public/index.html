@@ -1708,6 +1708,7 @@
 		
         // Map
 		let map;
+        let sectorLayerGroup;
 		let mapLayerGroup;
         let lastBattleState = null;
         let currentMapView = 'red';
@@ -2028,10 +2029,12 @@
                     }).addTo(map);
 					mapLayerGroup = L.featureGroup().addTo(map);
                     beaconLayerGroup = L.layerGroup().addTo(map);
+                    sectorLayerGroup = L.layerGroup().addTo(map);
 
                     // Add layer control so users can toggle Beacons on/off
                     const overlayMaps = {
-                        "Navigational Beacons": beaconLayerGroup
+                        "Navigational Beacons": beaconLayerGroup,
+                        "Border CAP sectors": sectorLayerGroup
                     };
                     L.control.layers(null, overlayMaps, { position: 'topright' }).addTo(map);
                 } else {
@@ -2124,6 +2127,44 @@
 			});
 		}
 
+        const SECTOR_COLORS = { covered: '#198754', wanted: '#ffc107', denied: '#dc3545', idle: '#6c757d' };
+
+        function drawBorderSectors(layer, sectors, side, status) {
+            const sideColor = side === 'red' ? '#dc3545' : '#0d6efd';
+            (sectors || []).forEach(s => {
+                const st = status && status[s.id];
+                const state = !st ? 'idle' : st.denied ? 'denied' : st.covered ? 'covered' : st.wanted ? 'wanted' : 'idle';
+                const c = SECTOR_COLORS[state];
+
+                // Engagement strip: never reaches our own border
+                L.polygon(s.zone.map(p => [p.lat, p.lon]), {
+                    color: sideColor, weight: 1, dashArray: '3 6', fillColor: sideColor, fillOpacity: 0.07, interactive: false
+                }).addTo(layer);
+
+                // Racetrack line, coloured by state
+                L.polyline(s.path.map(p => [p.lat, p.lon]), { color: c, weight: 4, opacity: 0.9, interactive: false }).addTo(layer);
+
+                const lines = [`<b>${mmEsc(s.id)}</b> (${side.toUpperCase()})`,
+                    `Frontier: ${mmEsc(s.lengthKm)} km · racetrack ${mmEsc(s.leg_nm)} nm @ ${mmEsc(s.heading)}°`];
+                if (st) {
+                    lines.push(`State: <b>${mmEsc(state)}</b> · score ${mmEsc(st.score)}${st.reactive ? ' · reactive' : ''}`);
+                    if (st.group) lines.push(`Flight: ${mmEsc(st.group)}`);
+                    if (st.confirmed) lines.push('Air contacts approaching');
+                    if (st.denied) lines.push('Station inside a known SAM envelope');
+                } else {
+                    lines.push('Geometry only (no commander status)');
+                }
+
+                const n = s.id.replace('BORDER_CAP_', '');
+                L.marker([s.station.lat, s.station.lon], {
+                    icon: L.divIcon({
+                        className: '', iconSize: [46, 20], iconAnchor: [23, 10],
+                        html: `<div class="mm-goal-label" style="border-color:${c};"><i class="fa-solid fa-jet-fighter"></i> ${mmEsc(n)}</div>`
+                    })
+                }).bindPopup(lines.join('<br>')).addTo(layer);
+            });
+        }
+
         function renderMap() {
             if (!map || !mapLayerGroup || !lastBattleState) return;
 
@@ -2157,6 +2198,11 @@
                 });
             }
             drawGoals(sideData, friendlyColor);
+
+            if (sectorLayerGroup) {
+                sectorLayerGroup.clearLayers();
+                drawBorderSectors(sectorLayerGroup, sideData.sectors, currentMapView, sideData.sectorStatus);
+            }
 
 			if (sideData.forces.activeGroups) {
                 sideData.forces.activeGroups.forEach(group => {
@@ -2447,6 +2493,7 @@
             { key: 'deps',         label: 'Goal dependencies',       on: true },
             { key: 'orders',       label: 'Initial orders',          on: true },
             { key: 'borders',      label: 'Borders',                 on: true },
+            { key: 'sectors', label: 'Border CAP sectors (preview)', on: true },
             { key: 'routes',       label: 'Planned routes',          on: false },
             { key: 'statics',      label: 'Other statics',           on: false },
             { key: 'templates',    label: 'Late activation / templates', on: false }
@@ -2566,6 +2613,18 @@
                     bump('borders');
                 }
             });
+
+            // Border CAP sector preview (computed in Node from the borders of the .miz)
+            const layoutRef = mmLayout;
+            if (mmLayout.borders.red.length > 2 && mmLayout.borders.blue.length > 2) {
+                window.electronAPI.previewBorderSectors(mmLayout.borders).then(res => {
+                    if (mmLayout !== layoutRef || !res || !res.success) return;
+                    drawBorderSectors(mmLayers.sectors, res.sectors.red, 'red', null);
+                    drawBorderSectors(mmLayers.sectors, res.sectors.blue, 'blue', null);
+                    const el = document.querySelector('[data-count="sectors"]');
+                    if (el) el.textContent = res.sectors.red.length + res.sectors.blue.length;
+                }).catch(err => console.error(err));
+            }
 
             mmLayout.groups.forEach(g => {
                 const key = g.late ? 'templates' : g.side + 'Groups';

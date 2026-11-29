@@ -22,12 +22,23 @@ module.exports = async function runCommanderCycle(side, d) {
     if (d.goals) d.goals.sync();
 
     // Always evaluate posture (it also applies the loss-decay), even if the AI call ends up skipped
-    const posture = threatAnalysis.getPostureRestriction(cState, side, state.escalationEnabled, mainWindow, persistence);
+    let posture;
+    try {
+        if (d.goals) d.goals.sync();
+        posture = threatAnalysis.getPostureRestriction(cState, side, state.escalationEnabled, mainWindow, persistence);
+    } catch (err) {
+        ui(`Commander of ${side}: posture/goal error: ${err.message}`, 'error');
+        logger.error('Posture/goal error:', err.stack || String(err));
+        return;
+    }
 
     let decision;
     try {
         decision = await engine.decide(side, {
             forces, targets, territory, posture,
+            enemyBorder: state.theatre ? state.theatre.borders[side === 'red' ? 'blue' : 'red'] : null,
+            airbases: state.theatre ? state.theatre.airbases : [],
+            sectors: state.theatre ? state.theatre.sectors[side] : undefined,
             logs: cState.aiLogs,
             ballisticCount: persistence.getBallisticMissileCount(side),
             ballisticRangeKm: state.ballisticRangeKm,
@@ -46,6 +57,7 @@ module.exports = async function runCommanderCycle(side, d) {
         ui(`Commander of ${forces.coalition}: ${decision.reason}; AI call skipped (${decision.savedCalls} calls saved so far).`, 'info');
         return;
     }
+    if (decision.sectorStatus) cState.sectorStatus = decision.sectorStatus;
 
     // Only logs that the commander has actually seen are consumed
     if (decision.logsConsumed) cState.aiLogs = cState.aiLogs.slice(decision.logsConsumed);

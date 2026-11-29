@@ -10,6 +10,8 @@ const logger = require('./utils/log.js');
 let mainWindow;
 let processIntervalId = null;
 
+const { computeSectors } = require('./utils/borderSectors.js');
+
 // DCS connection
 let dcsSocket = null;
 let tcpServer = null;
@@ -41,8 +43,27 @@ let state = {
     enablePersistence: true,
     persistState: true,
     persistPositions: true,
-    persistTime: true
+    persistTime: true,
+    theatre: { borders: { red: null, blue: null }, airbases: [], sectors: { red: [], blue: [] } }
 };
+
+function borderGeoOpts() {
+    const bc = (commanderEngine && commanderEngine.opts && commanderEngine.opts.borderCap) || {};
+    const keys = ['maxLegNm', 'standoffNm', 'zoneInnerNm', 'zoneOuterNm', 'activeToleranceKm', 'sampleKm', 'minRunKm'];
+    return Object.fromEntries(keys.filter(k => bc[k] !== undefined).map(k => [k, bc[k]]));
+}
+
+// Recomputed whenever a border arrives; used by the map and by the rule commander
+function refreshBorderSectors() {
+    const { red, blue } = state.theatre.borders;
+    const ok = a => Array.isArray(a) && a.length >= 3;
+    const geo = borderGeoOpts();
+    state.theatre.sectors = {
+        red: ok(red) && ok(blue) ? computeSectors(red, blue, geo) : [],
+        blue: ok(red) && ok(blue) ? computeSectors(blue, red, geo) : []
+    };
+    logger.info(`[borderCap] sectors: red ${state.theatre.sectors.red.length}, blue ${state.theatre.sectors.blue.length}`);
+}
 
 // Threat analysis
 const threatAnalysis = require('./utils/threatAnalysis.js');
@@ -264,6 +285,9 @@ function routeDCSMessage(msg) {
 	if (msg.type === "INIT") {
         const incomingMission = msg.data.mission_name;
         const currentTheatre = msg.data.theatre;
+        state.theatre = { borders: { red: null, blue: null }, airbases: [], sectors: { red: [], blue: [] } };
+        state.red.sectorStatus = null;
+        state.blue.sectorStatus = null;
         
         if (msg.data.ballistic_range) {
             state.ballisticRangeKm = Math.floor(msg.data.ballistic_range / 1000);
@@ -438,6 +462,19 @@ function routeDCSMessage(msg) {
     
     }
 
+    if (msg.type === "BORDER") {
+        state.theatre.borders[coal] = Array.isArray(msg.data) ? msg.data : [];
+        if (state[coal] && state[coal].territory) state[coal].territory.updateBorder(msg.data);
+        refreshBorderSectors();
+        triggerMapUpdate();
+        return;
+    }
+    if (msg.type === "AIRBASES") {
+        state.theatre.airbases = Array.isArray(msg.data) ? msg.data : [];
+        logger.info(`Received ${state.theatre.airbases.length} airbases from DCS.`);
+        return;
+    }
+
     if (!state[coal].forces) return;
 
     switch (msg.type) {
@@ -454,9 +491,6 @@ function routeDCSMessage(msg) {
             break;
         case "GOALS":
             goalManager.ingestZones(coal, msg.data);
-            break;
-        case "BORDER":
-            state[coal].territory.updateBorder(msg.data);
             break;
         case "EVENTS":
             const forces = state[coal].forces;
@@ -546,6 +580,8 @@ function triggerMapUpdate() {
 				availableUnits: state.red.forces ? state.red.forces.availableUnits : null
             },
             goals: goalManager.snapshot('red'),
+            sectors: state.theatre.sectors.red,
+            sectorStatus: state.red.sectorStatus || null,
             targets: {
                 targets: state.red.targets ? state.red.targets.targets : null
             },
@@ -560,6 +596,8 @@ function triggerMapUpdate() {
 				availableUnits: state.blue.forces ? state.blue.forces.availableUnits : null
             },
             goals: goalManager.snapshot('blue'),
+            sectors: state.theatre.sectors.blue,
+            sectorStatus: state.blue.sectorStatus || null,
             targets: {
                 targets: state.blue.targets ? state.blue.targets.targets : null
             },
@@ -697,7 +735,7 @@ ipcMain.handle('select-and-start', async (event, enableAiCommander, enablePersis
                     await processCommander('blue');
                 }
             } catch (err) {
-                logger.error("Error in commander execution loop:", err);
+                logger.error("Error in commander execution loop:", err && err.stack ? err.stack : String(err));
             } finally {
                 isProcessing = false;
             }
@@ -1452,6 +1490,17 @@ ipcMain.handle('plan-save', async (event, missionName, rawPlan) => {
         return { success: true, path: file, plan: p.data, warnings };
     } catch (err) {
         logger.error(`[plan] Save failed: ${err.message}`);
+        return { success: false, error: err.message };
+    }
+});
+
+ipcMain.handle('preview-border-sectors', async (event, borders) => {
+    try {
+        const pts = a => (Array.isArray(a) ? a : []).map(p => ({ lat: p[0], lon: p[1] }));
+        const red = pts(borders && borders.red), blue = pts(borders && borders.blue);
+        const geo = borderGeoOpts();
+        return { success: true, sectors: { red: computeSectors(red, blue, geo), blue: computeSectors(blue, red, geo) } };
+    } catch (err) {
         return { success: false, error: err.message };
     }
 });

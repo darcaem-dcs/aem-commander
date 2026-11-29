@@ -120,9 +120,11 @@ class CommanderEngine {
         if (!this.rules[side]) this.rules[side] = new RuleCommander();
         const plan = this.rules[side].plan(sctx);
         const v = validateActions(plan.actions, this._vctx(sctx));
-        return this._finish(side, sctx, sig, logsSeen, {
+        const res = this._finish(side, sctx, sig, logsSeen, {
             source: 'rules', reason, mission_log: plan.mission_log, actions: v.valid, rejected: v.rejected
         });
+        res.sectorStatus = this.rules[side].sectorStatus || null;
+        return res;
     }
 
     _vctx(sctx) {

@@ -106,4 +106,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
     loadMissionPlan: (missionName) => ipcRenderer.invoke('plan-load', missionName),
     saveMissionPlan: (missionName, plan) => ipcRenderer.invoke('plan-save', missionName, plan),
 
+    /** Border CAP sectors computed from a layout's borders (Mission Map preview). */
+    previewBorderSectors: (borders) => ipcRenderer.invoke('preview-border-sectors', borders),
 });
