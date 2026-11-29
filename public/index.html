@@ -1709,12 +1709,64 @@
         // Map
 		let map;
         let sectorLayerGroup;
-		let mapLayerGroup;
+        let beaconLayerGroup;
         let lastBattleState = null;
         let currentMapView = 'red';
 		let isMapCentered = false;
 		let activeMarkers = {};
         let mapBeaconsData = null;
+
+        const LIVE_LAYER_DEFS = [
+            { key: 'borders',        label: 'Borders',                    on: true },
+            { key: 'goals',          label: 'Goals',                      on: true },
+            { key: 'deps',           label: 'Goal dependencies',          on: true },
+            { key: 'rescue',         label: 'Rescue operations (CSAR)',   on: true },
+            { key: 'friendlyAir',    label: 'Friendly aircraft',          on: true },
+            { key: 'friendlyHelo',   label: 'Friendly helicopters',       on: true },
+            { key: 'friendlyGround', label: 'Friendly ground forces',     on: true },
+            { key: 'friendlyNaval',  label: 'Friendly naval forces',      on: true },
+            { key: 'enemy',          label: 'Enemy contacts (ISR)',       on: true },
+            { key: 'sectors',        label: 'Border CAP sectors',         on: true, fit: false },
+            { key: 'beacons',        label: 'Navigational beacons',       on: true, fit: false, redraw: false }
+        ];
+        const FRIENDLY_LAYER = { Air: 'friendlyAir', Helo: 'friendlyHelo', Ground: 'friendlyGround', Naval: 'friendlyNaval' };
+        const LIVE_LAYERS_KEY = 'liveLayerVisibility';
+        let liveLayers = {};
+
+        function createLiveLayers() {
+            let prefs = {};
+            try { prefs = JSON.parse(localStorage.getItem(LIVE_LAYERS_KEY)) || {}; } catch (e) {}
+
+            const overlays = {};
+            LIVE_LAYER_DEFS.forEach(def => {
+                const group = L.featureGroup();
+                liveLayers[def.key] = group;
+                if (prefs[def.key] ?? def.on) group.addTo(map);
+                overlays[def.label] = group;
+            });
+            beaconLayerGroup = liveLayers.beacons;
+            sectorLayerGroup = liveLayers.sectors;
+
+            L.control.layers(null, overlays, { position: 'topright' }).addTo(map);
+
+            map.on('overlayadd overlayremove', () => {
+                const vis = {};
+                LIVE_LAYER_DEFS.forEach(d => { vis[d.key] = map.hasLayer(liveLayers[d.key]); });
+                try { localStorage.setItem(LIVE_LAYERS_KEY, JSON.stringify(vis)); } catch (e) {}
+            });
+        }
+
+        // Bounds of the visible, "fittable" layers (a hidden circle has no projection, so skip those)
+        function liveContentBounds() {
+            const b = L.latLngBounds([]);
+            LIVE_LAYER_DEFS.forEach(d => {
+                const g = liveLayers[d.key];
+                if (d.fit === false || !g || !map.hasLayer(g)) return;
+                const gb = g.getBounds();
+                if (gb.isValid()) b.extend(gb);
+            });
+            return b;
+        }
 
         let goalMarkers = {};
         let showCompletedGoals = false;
@@ -1760,7 +1812,7 @@
                     radius: Math.max(g.radius || 3000, 500), color: st.color, dashArray: st.dash,
                     fillColor: st.color, fillOpacity: st.fill, weight: g.state === 'IN_PROGRESS' ? 4 : 2
                 }).bindPopup(goalPopup(g));
-                mapLayerGroup.addLayer(circle);
+                liveLayers.goals.addLayer(circle);
                 goalMarkers[g.name] = circle;
 
                 const pct = (g.objective !== false && g.state === 'IN_PROGRESS' && g.progress) ? ` ${Math.round(g.progress * 100)}%` : '';
@@ -1770,13 +1822,15 @@
                         html: `<div class="mm-goal-label" style="border-color:${st.color};"><i class="fa-solid ${st.icon}"></i> ${mmEsc(g.priority)}${pct}</div>`
                     })
                 }).on('click', () => circle.openPopup());
-                mapLayerGroup.addLayer(label);
+                liveLayers.goals.addLayer(label);
+
+                liveLayers.goals.addLayer(label);
 
                 // prerequisite -> goal
                 (g.requires || []).forEach(r => {
                     const p = byId.get(r);
                     if (!p || (!showCompletedGoals && p.state === 'COMPLETED')) return;
-                    mapLayerGroup.addLayer(L.polyline([[p.lat, p.lon], [g.lat, g.lon]],
+                    liveLayers.deps.addLayer(L.polyline([[p.lat, p.lon], [g.lat, g.lon]],
                         { color: sideColor, weight: 2, dashArray: '8 6', opacity: 0.6, interactive: false }));
                 });
             });
@@ -2027,16 +2081,7 @@
                         maxZoom: 19,
                         attribution: '© OpenStreetMap contributors'
                     }).addTo(map);
-					mapLayerGroup = L.featureGroup().addTo(map);
-                    beaconLayerGroup = L.layerGroup().addTo(map);
-                    sectorLayerGroup = L.layerGroup().addTo(map);
-
-                    // Add layer control so users can toggle Beacons on/off
-                    const overlayMaps = {
-                        "Navigational Beacons": beaconLayerGroup,
-                        "Border CAP sectors": sectorLayerGroup
-                    };
-                    L.control.layers(null, overlayMaps, { position: 'topright' }).addTo(map);
+                    createLiveLayers();
                 } else {
                     setTimeout(() => map.invalidateSize(), 100);
                 }
@@ -2166,70 +2211,65 @@
         }
 
         function renderMap() {
-            if (!map || !mapLayerGroup || !lastBattleState) return;
+            if (!map || !liveLayers.goals || !lastBattleState) return;
 
-            mapLayerGroup.clearLayers();
-			activeMarkers = {};
+            LIVE_LAYER_DEFS.forEach(d => { if (d.redraw !== false) liveLayers[d.key].clearLayers(); });
+            activeMarkers = {};
 
             const sideData = lastBattleState[currentMapView];
             if (!sideData || !sideData.forces) return;
-			
+
             const friendlyColor = currentMapView === 'red' ? '#dc3545' : '#0d6efd';
             const enemyColor = currentMapView === 'red' ? '#0d6efd' : '#dc3545';
-			
+
             if (sideData.territory && sideData.territory.border && sideData.territory.border.length > 0) {
-                const borderCoords = sideData.territory.border.map(point => [point.lat, point.long]);
-				let borderPolygon = L.polygon(borderCoords, {
-                    color: friendlyColor,
-                    weight: 3,
-                    dashArray: "10 10",
-                    fillColor: friendlyColor,
-                    fillOpacity: 0.08
-                });
-                mapLayerGroup.addLayer(borderPolygon);
+                const borderCoords = sideData.territory.border.map(p => [p.lat, p.long]);
+                liveLayers.borders.addLayer(L.polygon(borderCoords, {
+                    color: friendlyColor, weight: 3, dashArray: "10 10",
+                    fillColor: friendlyColor, fillOpacity: 0.08
+                }));
             }
-			
-			if (sideData.targets && sideData.targets.targets) {
+
+            if (sideData.targets && sideData.targets.targets) {
                 sideData.targets.targets.filter(isRuntimeGoal).forEach(target => {
                     const isEnemy = target.type === 'enemy-csar';
-                    const marker = L.marker([target.lat, target.lon], { icon: getUnitIcon("CSAR", "CSAR", isEnemy ? enemyColor : friendlyColor, isEnemy) })
-                        .bindPopup('<b>Rescue Operation</b><br>Target: ' + mmEsc(target.name));
-                    mapLayerGroup.addLayer(marker);
+                    liveLayers.rescue.addLayer(
+                        L.marker([target.lat, target.lon], { icon: getUnitIcon("CSAR", "CSAR", isEnemy ? enemyColor : friendlyColor, isEnemy) })
+                            .bindPopup('<b>Rescue Operation</b><br>Target: ' + mmEsc(target.name)));
                 });
             }
+
             drawGoals(sideData, friendlyColor);
+            drawBorderSectors(liveLayers.sectors, sideData.sectors, currentMapView, sideData.sectorStatus);
 
-            if (sectorLayerGroup) {
-                sectorLayerGroup.clearLayers();
-                drawBorderSectors(sectorLayerGroup, sideData.sectors, currentMapView, sideData.sectorStatus);
-            }
-
-			if (sideData.forces.activeGroups) {
+            if (sideData.forces.activeGroups) {
                 sideData.forces.activeGroups.forEach(group => {
-					let customIcon = getUnitIcon(group.category, group.mission, friendlyColor, false, group.heading); 
-					let marker = L.marker([group.lat, group.lon], { icon: customIcon })
-						.bindPopup('<b>' + group.name + '</b><br>Type: ' + group.type + '<br>Task: ' + group.mission);
-					mapLayerGroup.addLayer(marker);
-					activeMarkers[group.name] = marker;
-				});
+                    const icon = getUnitIcon(group.category, group.mission, friendlyColor, false, group.heading);
+                    const marker = L.marker([group.lat, group.lon], { icon })
+                        .bindPopup('<b>' + group.name + '</b><br>Type: ' + group.type + '<br>Task: ' + group.mission);
+                    liveLayers[FRIENDLY_LAYER[group.category] || 'friendlyGround'].addLayer(marker);
+                    activeMarkers[group.name] = marker;
+                });
             }
 
-			if (sideData.forces.enemyGroups) {
+            if (sideData.forces.enemyGroups) {
                 sideData.forces.enemyGroups.forEach(enemy => {
-					let customIcon = getUnitIcon(enemy.category, enemy.threat, enemyColor, true, enemy.heading); 
-					let marker = L.marker([enemy.lat, enemy.lon], { icon: customIcon })
-						.bindPopup('<b>ISR Contact</b><br>Target: ' + enemy.name + '<br>Class: ' + enemy.threat + '<br>Threat: ' + enemy.threat_score);
-					mapLayerGroup.addLayer(marker);
-				});
+                    const icon = getUnitIcon(enemy.category, enemy.threat, enemyColor, true, enemy.heading);
+                    liveLayers.enemy.addLayer(L.marker([enemy.lat, enemy.lon], { icon })
+                        .bindPopup('<b>ISR Contact</b><br>Target: ' + enemy.name + '<br>Class: ' + enemy.threat + '<br>Threat: ' + enemy.threat_score));
+                });
             }
 
-            if (!isMapCentered && mapLayerGroup.getLayers().length > 0) {
-                map.fitBounds(mapLayerGroup.getBounds(), { padding: [50, 50] });
-                isMapCentered = true;
+            if (!isMapCentered) {
+                const bounds = liveContentBounds();
+                if (bounds.isValid()) {
+                    map.fitBounds(bounds, { padding: [50, 50] });
+                    isMapCentered = true;
+                }
             }
-			
+
             renderGoalsPanel(sideData);
-			updateDebugLists(sideData, currentMapView);
+            updateDebugLists(sideData, currentMapView);
         }
 		
 		function updateContextVisibility() {

@@ -705,6 +705,90 @@ function AEM_DeathHandler:onEvent(event)
 end
 world.addEventHandler(AEM_DeathHandler)
 
+---------------------------- TODO:
+
+-- ======================================================================
+-- DEBUG: trace a group that vanishes (remove when done)
+-- ======================================================================
+local DBG_FILTER = "TRANSPORT_TROOPS"   -- substring of the group/unit name to watch
+
+local function dbgMatch(name)
+    return name and string.find(string.upper(name), DBG_FILTER, 1, true) ~= nil
+end
+
+-- 1) Log EVERY world event whose initiator or target matches the filter
+local DBG_EVENT_NAMES = {}
+for k, v in pairs(world.event) do DBG_EVENT_NAMES[v] = k end
+
+local DBG_Handler = {}
+function DBG_Handler:onEvent(event)
+    pcall(function()
+        local who = {}
+        for _, key in ipairs({ "initiator", "target" }) do
+            local o = event[key]
+            if o and o.getName then
+                local ok, n = pcall(function() return o:getName() end)
+                if ok and dbgMatch(n) then table.insert(who, key .. "=" .. n) end
+            end
+        end
+        if #who > 0 then
+            env.info(string.format("AEM DBG EVENT t=%.1f %s (%s) %s",
+                timer.getTime(), DBG_EVENT_NAMES[event.id] or "?", tostring(event.id), table.concat(who, " ")))
+        end
+    end)
+end
+world.addEventHandler(DBG_Handler)
+
+-- 2) Poll matching groups: log state every 5 s and report the moment one stops existing
+local dbgTracked = {}
+timer.scheduleFunction(function(_, now)
+    pcall(function()
+        for _, side in ipairs({ coalition.side.RED, coalition.side.BLUE }) do
+            for _, g in pairs(coalition.getGroups(side) or {}) do
+                local name = g:getName()
+                if dbgMatch(name) and not dbgTracked[name] then
+                    dbgTracked[name] = { last = "spawned" }
+                    env.info("AEM DBG TRACK start " .. name)
+                end
+            end
+        end
+        for name, info in pairs(dbgTracked) do
+            local g = Group.getByName(name)
+            local u = g and g:isExist() and g:getUnit(1)
+            if u and u:isExist() then
+                local p, v = u:getPoint(), u:getVelocity()
+                local spd = math.sqrt(v.x^2 + v.y^2 + v.z^2)
+                info.last = string.format("x=%.0f z=%.0f alt=%.0f spd=%.1fm/s inAir=%s life=%.1f",
+                    p.x, p.z, p.y, spd, tostring(u:inAir()), u:getLife())
+                env.info(string.format("AEM DBG %s t=%.1f %s", name, now, info.last))
+            else
+                env.info(string.format("AEM DBG %s DISAPPEARED t=%.1f last state: %s", name, now, info.last))
+                dbgTracked[name] = nil
+            end
+        end
+    end)
+    return now + 5
+end, nil, timer.getTime() + 5)
+
+-- 3) Find out WHO calls Destroy through MOOSE (prints a stack trace)
+local function dbgWrapDestroy(class, label)
+    local orig = class.Destroy
+    if not orig then return end
+    class.Destroy = function(self, ...)
+        local ok, name = pcall(function() return self:GetName() end)
+        if ok and dbgMatch(name) then
+            env.info("AEM DBG " .. label .. ":Destroy() called on " .. tostring(name) .. "\n" .. debug.traceback())
+        end
+        return orig(self, ...)
+    end
+end
+dbgWrapDestroy(GROUP, "GROUP")
+dbgWrapDestroy(UNIT, "UNIT")
+
+---------------- TODO:
+
+
+
 -- ======================================================================
 -- GOAL MONITOR
 --
@@ -3092,12 +3176,21 @@ local function RouteAirplaneDrop(group, targetCoord, speed, altitude, taskType, 
 end
 
 local function RouteHeloDrop(group, targetCoord, speed, altitude, taskType, coalitionStr)
-    local waypoints = {}
-    table.insert(waypoints, group:GetCoordinate():WaypointAir(speed, "Turning Point", "Fly Over", altitude))
-    
-    -- DCS Native action: Obliga al helicóptero a buscar donde posarse en esa zona
-    table.insert(waypoints, targetCoord:WaypointAir(speed, "Land", "Landing", 0))
-    group:Route(waypoints)
+    local startCoord = group:GetCoordinate()
+    local wp = {}
+    wp[1] = startCoord:WaypointAir(
+        COORDINATE.WaypointAltType.RADIO,
+        COORDINATE.WaypointType.TurningPoint,
+        COORDINATE.WaypointAction.TurningPoint,
+        speed)
+
+    local landCoord = targetCoord:SetAltitude(0)  -- or land.getHeight
+    wp[2] = landCoord:WaypointAir(
+        COORDINATE.WaypointAltType.RADIO,
+        COORDINATE.WaypointType.Land,
+        COORDINATE.WaypointAction.Landing,
+        speed)
+    group:Route(wp)
     
     -- Esperamos pacientemente el evento de aterrizaje
     group:HandleEvent(EVENTS.Land)
@@ -3251,8 +3344,9 @@ local function SpawnAndTask(action, spawnTemplate, spawnAirbase, coalitionStr, p
         }
 
 		local FlightGroup = nil
+        local isHelo = (unitCategory == "Helo")
 		
-		if isAirUnit then
+		if isAirUnit and not isHelo then
 		
 			NewGroup:CommandSetUnlimitedFuel(UNLIMITED_FUEL)
 			
@@ -3314,7 +3408,7 @@ local function SpawnAndTask(action, spawnTemplate, spawnAirbase, coalitionStr, p
 			elseif taskType == "STRIKE" then
                 combatMission = missionStrike(targetCoord, action.reference_entity, groupName, coalitionStr, action.target_name)
             elseif taskType == "TRANSPORT_TROOPS" or taskType == "TRANSPORT_LOGISTICS" then
-                if unitCategory == "Helo" then
+                if isHelo then
                     RouteHeloDrop(NewGroup, targetCoord, 120, 3000, taskType, coalitionStr)
                 else
                     RouteAirplaneDrop(NewGroup, targetCoord, 250, 15000, taskType, coalitionStr)
@@ -3322,7 +3416,7 @@ local function SpawnAndTask(action, spawnTemplate, spawnAirbase, coalitionStr, p
             end
 			
 			-- Package & Rendezvous Logic
-			if combatMission then
+			if combatMission and not isHelo then
 				if taskType == "INTERCEPT" then
 					FlightGroup:AddWaypoint(targetCoord, speed, nil, altitude, true)
 					FlightGroup:AddMission(combatMission)
@@ -3392,15 +3486,20 @@ local function SpawnAndTask(action, spawnTemplate, spawnAirbase, coalitionStr, p
         end
     else
 		if spawnAirbase then
-            if action.task == "INTERCEPT" then
-                SpawnObj:SpawnAtAirbase(spawnAirbase, SPAWN.Takeoff.Runway, nil)
-            else
-                if parkingIDs and #parkingIDs > 0 then
-                    SpawnObj:SpawnAtParkingSpot(spawnAirbase, parkingIDs, SPAWN.Takeoff.Cold)
-                else
-                    SpawnObj:SpawnAtAirbase(spawnAirbase, SPAWN.Takeoff.Hot, nil)
-                end
-            end
+            local isHelo = (unitCategory == "Helo")
+
+			if isHelo and spawnCoords and #spawnCoords > 0 then
+				-- Helos: spawn on the ground exactly where the static was, so they lift off from there
+				SpawnObj:SpawnFromCoordinate(spawnCoords[1])
+			elseif action.task == "INTERCEPT" then
+				SpawnObj:SpawnAtAirbase(spawnAirbase, SPAWN.Takeoff.Runway, nil)
+			else
+				if parkingIDs and #parkingIDs > 0 then
+					SpawnObj:SpawnAtParkingSpot(spawnAirbase, parkingIDs, SPAWN.Takeoff.Cold)
+				else
+					SpawnObj:SpawnAtAirbase(spawnAirbase, SPAWN.Takeoff.Hot, nil)
+				end
+			end
         else
 			if spawnCoords and #spawnCoords > 0 then
                 SpawnObj:SpawnFromCoordinate(spawnCoords[1])
