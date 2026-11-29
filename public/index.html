@@ -1742,7 +1742,7 @@
             if (g.objective !== false && g.state !== 'LOCKED') h += `<div class="goal-bar"><div style="width:${pct}%"></div></div>${pct}%`;
             if (g.blockedBy && g.blockedBy.length) h += `<br>Waiting for: ${g.blockedBy.map(mmEsc).join(', ')}`;
             if (g.assignments && g.assignments.length) h += `<br>Assigned: ${g.assignments.map(a => mmEsc(a.task + ' ' + (a.group || a.label))).join(', ')}`;
-            h += `<br>Peacetime allowed: ${g.peacetime ? 'Yes' : 'No'}`;
+            h += `<br>Min posture: ${mmEsc((g.minPosture || 'red').toUpperCase())}`;
             if (g.reason) h += `<br>Note: ${mmEsc(g.reason)}`;
             return h;
         }
@@ -3002,7 +3002,11 @@
                     const v = parseFloat(ev.target.value);
                     if (Number.isFinite(v)) mmSetField(g, 'priority', v); else mmAfterPlanChange();
                 }, { step: '0.5' })),
-                check('Allowed in peacetime', g.peacetime, ev => mmSetField(g, 'peacetime', ev.target.checked)),
+                field('Min posture (lowest posture it can be pursued from)', mmEl('select', {
+                    class: 'input-field', style: 'padding: 4px 6px;',
+                    onchange: ev => mmSetProp(g, 'posture', ev.target.value)
+                }, ...[['green', 'Green (peacetime)'], ['yellow', 'Yellow'], ['red', 'Red (war only)']]
+                    .map(([v, t]) => mmEl('option', { value: v, textContent: t, selected: v === (g.props.posture || (g.peacetime ? 'green' : 'red')) })))),
                 g.type === 'bm_depot'
                     ? field('Missiles in the depot (bm_count)', input('number', g.props.bm_count ?? 0, ev => mmSetProp(g, 'bm_count', Math.max(0, parseInt(ev.target.value, 10) || 0)), { min: '0' }))
                     : '',

@@ -487,7 +487,7 @@ function routeDCSMessage(msg) {
                         state[coal].eventThreatBonus = (state[coal].eventThreatBonus || 0) + 20;
                         if (!forces.activeUnitDestroyed(event.groupName)) {
                             ai(`All units from ${event.groupName} have been destroyed, this group has been destroyed`);
-                            goalManager.releaseGroup(event.groupName);
+                            goalManager.releaseGroup(event.groupName, 'lost');
                         } else {
                             ai(`A unit from ${event.groupName} has been destroyed`);
                         }
@@ -506,19 +506,19 @@ function routeDCSMessage(msg) {
                         if (forces.removeActiveGroup(event.groupName)) {
                             ai(`The group ${event.groupName} has landed safely and is no longer active. They are entering turnaround for rearm/refuel.`);
                         }
-                        goalManager.releaseGroup(event.groupName);
+                        goalManager.releaseGroup(event.groupName, 'landed');
                         break;
                     case 'captured':    // only completes goals declared with completion=order
                         if (goalManager.completeByOrder(event.goalName, { by: `infantry deployed by ${event.groupName}` })) {
                             ai(`Goal ${event.goalName} has been secured: infantry deployed by ${event.groupName}.`);
                         }
-                        goalManager.releaseGroup(event.groupName);
+                        goalManager.releaseGroup(event.groupName, 'done');
                         break;
                     case 'goal_status': // from the Lua GoalMonitor (next step)
                         goalManager.applyStatus(event);
                         break;
                     case 'mission_completed':
-                        goalManager.releaseGroup(event.groupName);
+                        goalManager.releaseGroup(event.groupName, event.status === 'SUCCESS' ? 'done' : 'failed');
                         if (event.status === 'SUCCESS') {
                             ai(`The ${event.task} mission by ${event.groupName} against ${event.targetName} was a SUCCESS.`);
                             goalManager.completeByOrder(event.goalName || event.targetName, { by: `${event.task} by ${event.groupName}` });

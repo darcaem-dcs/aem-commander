@@ -1,4 +1,5 @@
 // Hard-enforces in code the rules the old prompt only *asked* the model to follow.
+const { goalAllowed, minPostureOf } = require('./posture.js');
 const SUPPORT_TASKS = new Set(['CAP', 'CAS', 'STRIKE', 'SEAD', 'FIRE_SUPPORT']);
 const GROUND_PUSH = new Set(['ASSAULT', 'TRANSPORT_TROOPS']);
 
@@ -59,7 +60,10 @@ function validateActions(actions, ctx) {
         if (a.task !== 'RTB' && !hasTarget) { reject('missing target_area'); continue; }
         // A coordinates-only order cannot dodge the lock / posture rules: resolve the goal by proximity
         const goal = named || (hasTarget && targets && targets.resolve ? targets.resolve(null, lat, lon) : null);
-        if (goal && !scripted && posture && posture.peacetimeOnly && !goal.peacetime && goal.type !== 'csar') { reject(`goal ${goal.name} is not allowed in peacetime`); continue; }
+        if (goal && !scripted && posture && !goalAllowed(goal, posture.level)) {
+            reject(`goal ${goal.name} is not actionable under posture ${posture.level} (needs ${minPostureOf(goal).toUpperCase()} or higher and a task that is not forbidden)`);
+            continue;
+        }
         if (goal && goal.locked && !scripted) { reject(`goal ${goal.name} is locked until ${(goal.blockedBy || []).join(', ')} is completed`); continue; }
 
         const out = { action_type: a.action_type, task: a.task, rationale: a.rationale };

@@ -1,5 +1,7 @@
 // Builds a compact, pre-analysed "situation brief" in code so the LLM needs ONE call (no tool rounds).
 
+const { goalAllowed } = require('./posture.js');
+
 const OFFENSIVE_TASKS = ['STRIKE', 'SEAD', 'CAS', 'ASSAULT', 'FIRE_SUPPORT', 'BALLISTIC'];
 
 // Which tasks can serve each goal type (used to pre-compute the closest capable reserves)
@@ -29,7 +31,7 @@ function actionableGoals(targets, posture, maxGoals = 4) {
     const list = (targets && targets.targets) || [];
     return list
         .filter(t => !t.locked)
-        .filter(t => !(posture && posture.peacetimeOnly && !t.peacetime && t.type !== 'csar'))
+        .filter(t => goalAllowed(t, posture && posture.level))
         .filter(t => t.objective !== false)
         .sort((a, b) => b.priority - a.priority)
         .slice(0, maxGoals);
@@ -65,14 +67,15 @@ function buildBrief(ctx) {
         const entry = {
             id: g.name, type: g.type, priority: g.priority,
             lat: r3(g.lat), lon: r3(g.lon),
-            peacetime: g.peacetime,
+            min_posture: g.minPosture,
             friendly_territory: inFriendly(g.lat, g.lon),
             status: g.state, 
             progress: Math.round((g.progress || 0) * 100)
         };
 
         if (g.assignments && g.assignments.length) entry.assigned = g.assignments.slice(0, 5).map(a => `${a.task}|${a.group || a.label}`);
-
+        if (g.history && g.history.length) entry.recent_results = g.history.slice(-3).map(h => `${h.task}:${h.result}`);
+        
         const near = forces.getEnemyThreatsNearLocation(g.lat, g.lon, radius);
         if (near.threats) {
             entry.threats = {

@@ -14,9 +14,10 @@
 // Goal objects keep the shape the rest of the app already uses (name, priority, type, lat, lon,
 // peacetime, props, requires, blockedBy, locked) plus: side, state, progress, radius, objective, assignments.
 // forSide(side) returns a view that is drop-in compatible with the old CoalitionTargets (.targets, .coalition).
- 
+
 const { GOAL_TYPES } = require('./missionPlan.js');
- 
+const { normalizeMinPosture, firstActionableLevel, LEVEL_OF_MIN } = require('./posture.js');
+
 const S = Object.freeze({
     LOCKED: 'LOCKED', AVAILABLE: 'AVAILABLE', IN_PROGRESS: 'IN_PROGRESS', COMPLETED: 'COMPLETED', FAILED: 'FAILED'
 });
@@ -25,18 +26,18 @@ const NON_OBJECTIVE_TYPES = new Set(['border_crossing']);   // waypoints/resourc
 const MONITORED_TYPES = new Set(['strike', 'bm_depot', 'conquer', 'deploy_infantry', 'resupply']);   // evaluated by the Lua GoalMonitor
 const DEFAULT_RADIUS = 3000;
 const ORPHAN_ASSIGNMENT_MS = 10 * 60 * 1000;                // an order whose flight never showed up
- 
+
 const toNum = (v, d) => { const n = parseFloat(v); return Number.isFinite(n) ? n : d; };
 const toBool = v => v === true || v === 'true';
 const otherSide = s => (s === 'red' ? 'blue' : 'red');
- 
+
 function distM(lat1, lon1, lat2, lon2) {
     const R = 6371000, rad = Math.PI / 180;
     const dLat = (lat2 - lat1) * rad, dLon = (lon2 - lon1) * rad;
     const h = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dLon / 2) ** 2;
     return 2 * R * Math.asin(Math.sqrt(h));
 }
- 
+
 class Goal {
     constructor(id, side, source) {
         this.name = id;                 // goal id (kept as "name" for the existing code)
@@ -46,7 +47,8 @@ class Goal {
         this.priority = 1;
         this.lat = 0; this.lon = 0;
         this.radius = DEFAULT_RADIUS;
-        this.peacetime = false;
+        this.peacetime = false;         // derived: minPosture === 'green' (legacy flag)
+        this.minPosture = 'red';        // lowest posture from which the goal may be pursued: green | yellow | red
         this.props = {};
         this.objective = true;          // false: waypoint/resource, never completed
         this.disabled = false;
@@ -56,19 +58,20 @@ class Goal {
         this.state = S.AVAILABLE;
         this.progress = 0;              // 0..1
         this.assignments = [];          // { label, units[], group|null, task, at }
+        this.history = [];              // ended assignments: { task, group, result: lost|landed|done|failed|no-show, at }
         this.completedAt = null;
         this.reason = '';
         Object.defineProperty(this, 'base', { value: null, writable: true, enumerable: false });   // zone values before plan overrides
     }
 }
- 
+
 // Drop-in replacement for CoalitionTargets: state[side].targets
 class SideView {
     constructor(manager, side) { this.m = manager; this.coalition = side; }
     get targets() { return this.m.received[this.coalition] ? this.m.listFor(this.coalition) : null; }
     resolve(name, lat, lon) { return this.m.resolve(this.coalition, name, lat, lon); }
 }
- 
+
 class GoalManager {
     /** hooks: { plan, ui(msg, type), aiLog(side, text), save(statesObject), config(list), onCompleted(goal) }
      *  config: monitored goals for the DCS-side GoalMonitor, called only when they changed */
@@ -78,7 +81,7 @@ class GoalManager {
         this.views = { red: new SideView(this, 'red'), blue: new SideView(this, 'blue') };
         this.reset();
     }
- 
+
     reset() {
         this.goals = new Map();
         this.received = { red: false, blue: false };   // GOALS message seen for the side
@@ -87,20 +90,20 @@ class GoalManager {
         this._noted = new Set();
         this._cfgSig = null;
     }
- 
+
     forSide(side) { return this.views[side]; }
     get(id) { return this.goals.get(id) || null; }
     listFor(side) {
         return [...this.goals.values()].filter(g => g.side === side && !g.disabled && ACTIVE.has(g.state));
     }
- 
+
     /** Every goal of a side for the UI (any state, runtime goals included, disabled ones left out). */
     snapshot(side) {
         return [...this.goals.values()].filter(g => g.side === side && !g.disabled);
     }
- 
+
     // ---- persistence ----------------------------------------------------
- 
+
     /** states: persisted { id: {state, progress, completedAt, reason} }; legacy: old completed_goals id list */
     loadSaved(states = {}, legacy = []) {
         this.saved = {};
@@ -111,7 +114,7 @@ class GoalManager {
         if (this.plan) this.plan.setCompleted(Object.keys(this.saved).filter(id => this.saved[id].state === S.COMPLETED));
         this.goals.forEach(g => this._applySaved(g));
     }
- 
+
     _applySaved(g) {
         const s = this.saved[g.name];
         if (!s || g.source === 'runtime') return;
@@ -120,7 +123,7 @@ class GoalManager {
         g.completedAt = s.completedAt === undefined ? null : s.completedAt;
         g.reason = s.reason || '';
     }
- 
+
     _persist() {
         const out = {};
         for (const [id, s] of Object.entries(this.saved)) if (!this.goals.has(id)) out[id] = s;   // goals not loaded in this session
@@ -132,9 +135,9 @@ class GoalManager {
         this.saved = out;
         this.h.save(out);
     }
- 
+
     // ---- ingestion ------------------------------------------------------
- 
+
     /** GOALS message of the Lua script (zones). Idempotent: the Lua re-exports everything on every connect. */
     ingestZones(side, items) {
         this.received[side] = true;
@@ -157,11 +160,11 @@ class GoalManager {
         });
         this.sync();
     }
- 
+
     // Zone goals = base + plan overrides; custom goals come from the plan. Idempotent.
     _applyPlan() {
         const pg = (this.plan && this.plan.data && this.plan.data.goals) || {};
- 
+
         for (const g of this.goals.values()) {
             if (g.source !== 'zone' || !g.base) continue;
             const o = pg[g.name] || {}, b = g.base;
@@ -174,7 +177,7 @@ class GoalManager {
             g.requires = (o.requires || []).slice();
             this._classify(g);
         }
- 
+
         const live = new Set();
         for (const [id, o] of Object.entries(pg)) {
             if (!o.custom || !this.received[o.side]) continue;
@@ -191,14 +194,17 @@ class GoalManager {
         }
         for (const [id, g] of this.goals) if (g.source === 'plan' && !live.has(id)) this.goals.delete(id);
     }
- 
+
     _classify(g) {
         const o = g.props.objective;
         g.objective = o === undefined ? !NON_OBJECTIVE_TYPES.has(g.type) : toBool(o);
+        // posture property wins; legacy peacetime=true means green, otherwise red
+        g.minPosture = normalizeMinPosture(g.props.posture) || (g.peacetime ? 'green' : 'red');
+        g.peacetime = g.minPosture === 'green';
     }
- 
+
     // ---- derived state --------------------------------------------------
- 
+
     /** Call once per commander cycle (and after any change to the plan). */
     sync(now = Date.now()) {
         this._applyPlan();
@@ -207,14 +213,14 @@ class GoalManager {
         this._validate();
         this._notifyConfig();
     }
- 
+
     // A disabled prerequisite counts as satisfied (otherwise its dependants would stay locked forever)
     _satisfied(id) {
         const p = this.goals.get(id);
         if (!p) return false;
         return p.disabled || p.state === S.COMPLETED;
     }
- 
+
     _refreshLocks() {
         const unlocked = [];
         for (const g of this.goals.values()) {
@@ -230,19 +236,24 @@ class GoalManager {
             this.h.ui(m, 'info');
         });
     }
- 
+
     _setState(g, state) { g.state = state; }
- 
+
     _expireAssignments(now) {
         for (const g of this.goals.values()) {
             if (!g.assignments.length) continue;
-            g.assignments = g.assignments.filter(a => a.group || now - a.at <= ORPHAN_ASSIGNMENT_MS);
+            const keep = [];
+            g.assignments.forEach(a => {
+                if (a.group || now - a.at <= ORPHAN_ASSIGNMENT_MS) keep.push(a);
+                else this._remember(g, a, 'no-show', now);
+            });
+            g.assignments = keep;
             if (g.assignments.length === 0 && g.state === S.IN_PROGRESS) this._setState(g, S.AVAILABLE);
         }
     }
- 
+
     // ---- DCS-side monitor -----------------------------------------------
- 
+
     /** Goals the Lua GoalMonitor has to watch. Zone properties destroy_pct / hold_sec / min_units tune it. */
     monitorConfig() {
         const out = [];
@@ -261,7 +272,7 @@ class GoalManager {
         }
         return out;
     }
- 
+
     _notifyConfig() {
         const cfg = this.monitorConfig();
         const sig = JSON.stringify(cfg);
@@ -269,9 +280,9 @@ class GoalManager {
         this._cfgSig = sig;
         this.h.config(cfg);
     }
- 
+
     // ---- transitions ----------------------------------------------------
- 
+
     /** @returns {boolean} true if the goal changed to COMPLETED now */
     complete(id, info = {}) {
         const g = this.goals.get(id);
@@ -288,14 +299,14 @@ class GoalManager {
         this.h.onCompleted(g);
         return true;
     }
- 
+
     /** Legacy completion by the outcome of an order. Only for goals declared with completion=order in the zone. */
     completeByOrder(id, info = {}) {
         const g = this.goals.get(id);
         if (!g || String((g.props || {}).completion || '').toLowerCase() !== 'order') return false;
         return this.complete(id, info);
     }
- 
+
     fail(id, reason = '') {
         const g = this.goals.get(id);
         if (!g || g.source === 'runtime' || g.state === S.FAILED || g.state === S.COMPLETED) return false;
@@ -308,7 +319,7 @@ class GoalManager {
         this._notifyConfig();
         return true;
     }
- 
+
     reopen(id, reason = '') {
         const g = this.goals.get(id);
         if (!g || g.source === 'runtime' || (g.state !== S.COMPLETED && g.state !== S.FAILED)) return false;
@@ -322,7 +333,7 @@ class GoalManager {
         this._notifyConfig();
         return true;
     }
- 
+
     /** goal_status event from the DCS-side monitor: { id|goalName, state, progress (0..1), reason } */
     applyStatus(ev) {
         const id = ev && (ev.id || ev.goalName);
@@ -337,9 +348,9 @@ class GoalManager {
             default: return true;
         }
     }
- 
+
     // ---- orders <-> goals (assignment only, completion never depends on an order) ----
- 
+
     /** Goal an order serves: by name or, for coordinate-only orders, by proximity to the goal radius. */
     resolve(side, name, lat, lon) {
         if (name) {
@@ -355,7 +366,7 @@ class GoalManager {
         }
         return best;
     }
- 
+
     /** Call with the validated actions that were actually sent to DCS. */
     noteOrders(side, actions, now = Date.now()) {
         for (const a of actions || []) {
@@ -370,7 +381,7 @@ class GoalManager {
             if (g.state === S.AVAILABLE) this._setState(g, S.IN_PROGRESS);
         }
     }
- 
+
     /** 'activated' event: the reserve units of an order became a real group. */
     bindGroup(unitNames, groupName) {
         if (!groupName || !unitNames || !unitNames.length) return;
@@ -378,26 +389,33 @@ class GoalManager {
             g.assignments.forEach(a => { if (!a.group && a.units.some(u => unitNames.includes(u))) a.group = groupName; });
         }
     }
- 
-    /** The group died, landed or finished its mission: it no longer works on any goal. */
-    releaseGroup(groupName) {
+
+    _remember(g, a, result, at = Date.now()) {
+        g.history.push({ task: a.task, group: a.group || a.label, result, at });
+        if (g.history.length > 10) g.history.shift();
+    }
+
+    /** The group died (lost), landed, finished its mission (done / failed): it no longer works on any goal. */
+    releaseGroup(groupName, result = 'released') {
         if (!groupName) return;
         for (const g of this.goals.values()) {
             const before = g.assignments.length;
+            g.assignments.filter(a => a.group === groupName).forEach(a => this._remember(g, a, result));
             g.assignments = g.assignments.filter(a => a.group !== groupName);
             if (before !== g.assignments.length && g.assignments.length === 0 && g.state === S.IN_PROGRESS) this._setState(g, S.AVAILABLE);
         }
     }
- 
+
     // ---- runtime goals (CSAR) -------------------------------------------
- 
+
     _addRuntime(side, id, type, priority, lat, lon) {
         let g = this.goals.get(id);
         if (!g) { g = new Goal(id, side, 'runtime'); this.goals.set(id, g); }
-        Object.assign(g, { side, type, priority, lat: toNum(lat, 0), lon: toNum(lon, 0), radius: 500, peacetime: type === 'csar', objective: true });
+        const minPosture = type === 'csar' ? 'green' : 'yellow';    // rescuing is always allowed; killing a downed pilot needs CAS (YELLOW)
+        Object.assign(g, { side, type, priority, lat: toNum(lat, 0), lon: toNum(lon, 0), radius: 500, minPosture, peacetime: minPosture === 'green', objective: true });
         return g;
     }
- 
+
     /** A pilot of `side` is on the ground: rescue goal for them, destroy goal for the enemy. */
     csarDown(side, ev) {
         this._addRuntime(side, `csar-${ev.name}`, 'csar', 999, ev.lat, ev.lon);
@@ -405,12 +423,12 @@ class GoalManager {
         this.h.aiLog(side, 'One of our pilots has ejected safely and needs to be rescued. A new csar mission has been added to the targets list');
         this.h.aiLog(otherSide(side), 'An enemy pilot has ejected safely. A new enemy-csar mission has been added to the targets list');
     }
- 
+
     rescued(side, name) {
         if (this.goals.delete(`csar-${name}`)) this.h.aiLog(side, `The CSAR mission to rescue ${name} has been a success`);
         if (this.goals.delete(`enemy-csar-${name}`)) this.h.aiLog(otherSide(side), `The enemy csar mission has rescued ${name}`);
     }
- 
+
     /** Pilot killed on the ground: the rescue is no longer possible. */
     pilotLost(name) {
         if (!name) return;
@@ -419,22 +437,22 @@ class GoalManager {
         const theirs = this.goals.get(`enemy-csar-${name}`);
         if (theirs && this.goals.delete(`enemy-csar-${name}`)) this.h.aiLog(theirs.side, `Enemy pilot ${name} is dead: the enemy-csar goal is closed.`);
     }
- 
+
     // ---- validation -----------------------------------------------------
- 
+
     _issue(level, goal, msg) {
         const key = `${level}|${goal}|${msg}`;
         if (this._noted.has(key)) return;
         this._noted.add(key);
         this.h.ui(`Goal ${goal}: ${msg}`, level === 'error' ? 'error' : 'info');
     }
- 
+
     /** Current list of problems (also logged once each). Zone / plan goals only. */
     _validate() {
         const out = [];
         const add = (level, goal, msg) => { out.push({ level, goal, msg }); this._issue(level, goal, msg); };
         const bothSides = this.received.red && this.received.blue;
- 
+
         for (const g of this.goals.values()) {
             if (g.source === 'runtime') continue;
             if (!GOAL_TYPES.includes(g.type)) add('error', g.name, `unknown or missing type "${g.type}"`);
@@ -443,8 +461,12 @@ class GoalManager {
             }
             if (g.source === 'zone' && g.lat === 0 && g.lon === 0) add('error', g.name, 'exported at 0,0: the DCS script did not find the zone');
             if (g.type === 'bm_depot' && !(parseInt(g.props.bm_count, 10) > 0)) add('warn', g.name, 'bm_depot without bm_count: destroying it will not remove any missile');
-            if (g.peacetime && (g.type === 'strike' || g.type === 'bm_depot')) add('warn', g.name, `peacetime=true has no effect: STRIKE orders are forbidden under GREEN/YELLOW posture`);
- 
+            if (g.props.posture !== undefined && !normalizeMinPosture(g.props.posture)) add('warn', g.name, `unknown posture "${g.props.posture}" (use green, yellow or red): using ${g.minPosture}`);
+            const first = firstActionableLevel(g);
+            if (first !== LEVEL_OF_MIN[g.minPosture]) {
+                add('warn', g.name, `posture=${g.minPosture}, but the tasks that can achieve a ${g.type} goal are forbidden below ${first}: it will only be pursued from ${first} up`);
+            }
+
             for (const r of g.requires) {
                 const p = this.goals.get(r);
                 if (!p) { if (bothSides) add('error', g.name, `requires "${r}", which does not exist`); continue; }
@@ -456,7 +478,6 @@ class GoalManager {
         this.issues = out;
     }
 }
- 
+
 module.exports = GoalManager;
 module.exports.STATE = S;
- 

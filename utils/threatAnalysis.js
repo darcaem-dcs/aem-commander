@@ -1,4 +1,6 @@
 // Helper: Haversine distance formula (returns kilometers)
+const { FORBIDDEN } = require('./posture.js');
+
 function getDistanceKm(lat1, lon1, lat2, lon2) {
     const R = 6371;
     const dLat = (lat2 - lat1) * Math.PI / 180;
@@ -20,8 +22,6 @@ function getDistanceToBorder(lat, lon, border) {
     }
     return minDist;
 }
-
-const OFFENSIVE = ['STRIKE', 'SEAD', 'CAS', 'ASSAULT', 'FIRE_SUPPORT', 'BALLISTIC'];
 
 module.exports = {
 
@@ -73,6 +73,9 @@ module.exports = {
      */
     getPostureRestriction: function(cState, side, escalationEnabled, mainWindow, persistence) {
         const posture = { level: 'NONE', prompt: '', forbiddenTasks: [], peacetimeOnly: false, totalThreat: 0, recentLosses: 0 };
+        posture.forbiddenTasks = [...FORBIDDEN.RED_HOLD];   // RED_HOLD branch (was [...OFFENSIVE, 'TRANSPORT_TROOPS', 'TRANSPORT_LOGISTICS'])
+        posture.forbiddenTasks = [...FORBIDDEN.YELLOW];     // YELLOW branch
+        posture.forbiddenTasks = [...FORBIDDEN.GREEN];      // GREEN branch
 
         if (!escalationEnabled) return posture;
 
@@ -104,13 +107,13 @@ module.exports = {
                 posture.level = 'YELLOW';
                 posture.peacetimeOnly = true;
                 posture.forbiddenTasks = ['STRIKE', 'ASSAULT', 'FIRE_SUPPORT', 'BALLISTIC'];
-                posture.prompt = `CURRENT THEATER THREAT POSTURE: [YELLOW - MEDIUM THREAT (Score: ${Math.round(totalThreat)})]. REACTIVE POSTURE. CAS and SEAD are authorized to suppress localized border threats. Only goals with "peacetime_allowed": true may be pursued.`;
+                posture.prompt = `CURRENT THEATER THREAT POSTURE: [YELLOW - MEDIUM THREAT (Score: ${Math.round(totalThreat)})]. REACTIVE POSTURE. CAS and SEAD are authorized to suppress localized border threats. Only the goals listed in the brief may be pursued.`;
                 log(`Commander of ${coalitionName}: Posture is YELLOW (Threat Score: ${Math.round(totalThreat)}). Specialized support authorized. Only peacetime goals allowed.`, 'info');
             } else {
                 posture.level = 'GREEN';
                 posture.peacetimeOnly = true;
                 posture.forbiddenTasks = [...OFFENSIVE];
-                posture.prompt = `CURRENT THEATER THREAT POSTURE: [GREEN - LOW THREAT (Score: ${Math.round(totalThreat)})]. DEFENSIVE POSTURE. FORBIDDEN: STRIKE, SEAD, CAS, ASSAULT, FIRE_SUPPORT, BALLISTIC. Allowed: CAP, INTERCEPT, TRANSPORT_TROOPS, CSAR, RTB. Only goals with "peacetime_allowed": true may be pursued.`;
+                posture.prompt = `CURRENT THEATER THREAT POSTURE: [GREEN - LOW THREAT (Score: ${Math.round(totalThreat)})]. DEFENSIVE POSTURE. FORBIDDEN: STRIKE, SEAD, CAS, ASSAULT, FIRE_SUPPORT, BALLISTIC. Allowed: CAP, INTERCEPT, TRANSPORT_TROOPS, CSAR, RTB. Only the goals listed in the brief may be pursued.`;
                 log(`Commander of ${coalitionName}: Posture is GREEN (Threat Score: ${Math.round(totalThreat)} < 40). Only peacetime goals authorized.`, 'info');
             }
         }
