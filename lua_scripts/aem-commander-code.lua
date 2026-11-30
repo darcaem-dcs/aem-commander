@@ -3175,40 +3175,58 @@ local function RouteAirplaneDrop(group, targetCoord, speed, altitude, taskType, 
     group:Route(waypoints)
 end
 
-local function RouteHeloDrop(group, targetCoord, speed, altitude, taskType, coalitionStr)
-    local startCoord = group:GetCoordinate()
-    local wp = {}
-    wp[1] = startCoord:WaypointAir(
-        COORDINATE.WaypointAltType.RADIO,
-        COORDINATE.WaypointType.TurningPoint,
-        COORDINATE.WaypointAction.TurningPoint,
-        speed)
+local function atAGL(coord, agl)
+    local v = coord:GetVec3()
+    return COORDINATE:NewFromVec3({ x = v.x, y = agl, z = v.z })
+end
 
-    local landCoord = targetCoord:SetAltitude(0)  -- or land.getHeight
-    wp[2] = landCoord:WaypointAir(
-        COORDINATE.WaypointAltType.RADIO,
-        COORDINATE.WaypointType.Land,
-        COORDINATE.WaypointAction.Landing,
-        speed)
+local function RouteHeloDrop(group, targetCoord, speed, altitude, taskType, coalitionStr)
+
+    local startCoord = group:GetCoordinate()
+    local cruiseAGL = 150  -- meters AGL
+    local RADIO = COORDINATE.WaypointAltType.RADIO
+
+    local wp = {}
+    wp[1] = atAGL(startCoord, 0):WaypointAirTurningPoint(RADIO, speed)
+    wp[2] = atAGL(startCoord, cruiseAGL):WaypointAirTurningPoint(RADIO, speed)
+    wp[3] = atAGL(targetCoord, cruiseAGL):WaypointAirTurningPoint(RADIO, speed)
+    wp[4] = atAGL(targetCoord, 0):WaypointAir(
+        RADIO, COORDINATE.WaypointType.Land, COORDINATE.WaypointAction.Landing, speed * 0.5)
     group:Route(wp)
     
     -- Esperamos pacientemente el evento de aterrizaje
-    group:HandleEvent(EVENTS.Land)
-    function group:OnEventLand(EventData)
-        if EventData.IniGroup == self then
-            local dist = self:GetCoordinate():Get2DDistance(targetCoord)
-            if dist < 2000 then -- Damos un margen de 2km por si el terreno es irregular
-                if taskType == "TRANSPORT_TROOPS" then
-                    AEM_DeployInfantry(self:GetName(), coalitionStr)
-                else
-                    -- Si era solo logística (suministros), no hace spawn pero hace RTB
-                    self:ClearTasks()
-                    self:RouteRTB() -- TODO: implementar la construcción de los suministros
-                end
-                self:UnHandleEvent(EVENTS.Land) -- Apagamos el listener
+--    group:HandleEvent(EVENTS.Land)
+--  function group:OnEventLand(EventData)
+--      if EventData.IniGroup == self then
+--          local dist = self:GetCoordinate():Get2DDistance(targetCoord)
+--          if dist < 2000 then -- Damos un margen de 2km por si el terreno es irregular
+--              if taskType == "TRANSPORT_TROOPS" then
+--                  AEM_DeployInfantry(self:GetName(), coalitionStr)
+--              else
+--                  -- Si era solo logística (suministros), no hace spawn pero hace RTB
+--                  self:ClearTasks()
+--                  self:RouteRTB() -- TODO: implementar la construcción de los suministros
+--              end
+--              self:UnHandleEvent(EVENTS.Land) -- Apagamos el listener
+--          end
+--      end
+--  end
+
+    local sched
+    sched = SCHEDULER:New(nil, function()
+        if not group:IsAlive() then sched:Stop() return end
+        local dist = group:GetCoordinate():Get2DDistance(targetCoord)
+        if dist < 1000 and group:GetVelocityKMH() < 5 then
+            sched:Stop()
+            if taskType == "TRANSPORT_TROOPS" then
+                AEM_DeployInfantry(group:GetName(), coalitionStr)
+            else
+                group:ClearTasks()
+                group:RouteRTB()
             end
         end
-    end
+    end, {}, 30, 5)
+
 end
 
 -- Package Manager Scheduler (Monitors RV Points and Go/No-Go criteria)
@@ -3409,7 +3427,7 @@ local function SpawnAndTask(action, spawnTemplate, spawnAirbase, coalitionStr, p
                 combatMission = missionStrike(targetCoord, action.reference_entity, groupName, coalitionStr, action.target_name)
             elseif taskType == "TRANSPORT_TROOPS" or taskType == "TRANSPORT_LOGISTICS" then
                 if isHelo then
-                    RouteHeloDrop(NewGroup, targetCoord, 120, 3000, taskType, coalitionStr)
+                    RouteHeloDrop(NewGroup, targetCoord, 180, 3000, taskType, coalitionStr)
                 else
                     RouteAirplaneDrop(NewGroup, targetCoord, 250, 15000, taskType, coalitionStr)
                 end
@@ -3486,26 +3504,41 @@ local function SpawnAndTask(action, spawnTemplate, spawnAirbase, coalitionStr, p
         end
     else
 		if spawnAirbase then
+
             local isHelo = (unitCategory == "Helo")
 
-			if isHelo and spawnCoords and #spawnCoords > 0 then
-				-- Helos: spawn on the ground exactly where the static was, so they lift off from there
-				SpawnObj:SpawnFromCoordinate(spawnCoords[1])
-			elseif action.task == "INTERCEPT" then
-				SpawnObj:SpawnAtAirbase(spawnAirbase, SPAWN.Takeoff.Runway, nil)
-			else
-				if parkingIDs and #parkingIDs > 0 then
-					SpawnObj:SpawnAtParkingSpot(spawnAirbase, parkingIDs, SPAWN.Takeoff.Cold)
-				else
-					SpawnObj:SpawnAtAirbase(spawnAirbase, SPAWN.Takeoff.Hot, nil)
-				end
-			end
-        else
-			if spawnCoords and #spawnCoords > 0 then
-                SpawnObj:SpawnFromCoordinate(spawnCoords[1])
+            if action.task == "INTERCEPT" and not isHelo then
+                SpawnObj:SpawnAtAirbase(spawnAirbase, SPAWN.Takeoff.Runway, nil)
             else
-                env.info("AEM Commander: Missing airbase and coordinates to spawn air group " .. spawnTemplate)
+                -- Helicopters: hot start so they lift off straight from the spot (no taxi to the runway)
+				-- Fixed wing: keep the cold start from the parking spot
+    			local takeoff = isHelo and SPAWN.Takeoff.Hot or SPAWN.Takeoff.Cold
+
+    			if parkingIDs and #parkingIDs > 0 then
+    				SpawnObj:SpawnAtParkingSpot(spawnAirbase, parkingIDs, takeoff)
+    			else
+    				SpawnObj:SpawnAtAirbase(spawnAirbase, SPAWN.Takeoff.Hot, nil)
+    			end
             end
+
+--			if isHelo and spawnCoords and #spawnCoords > 0 then
+--				-- Helos: spawn on the ground exactly where the static was, so they lift off from there
+--				SpawnObj:SpawnFromCoordinate(spawnCoords[1])
+--			elseif action.task == "INTERCEPT" then
+--				SpawnObj:SpawnAtAirbase(spawnAirbase, SPAWN.Takeoff.Runway, nil)
+--			else
+--				if parkingIDs and #parkingIDs > 0 then
+--					SpawnObj:SpawnAtParkingSpot(spawnAirbase, parkingIDs, SPAWN.Takeoff.Cold)
+--				else
+--					SpawnObj:SpawnAtAirbase(spawnAirbase, SPAWN.Takeoff.Hot, nil)
+--				end
+--			end
+--        else
+--			if spawnCoords and #spawnCoords > 0 then
+--                SpawnObj:SpawnFromCoordinate(spawnCoords[1])
+  --          else
+    --            env.info("AEM Commander: Missing airbase and coordinates to spawn air group " .. spawnTemplate)
+      --      end
         end
     end
 end
