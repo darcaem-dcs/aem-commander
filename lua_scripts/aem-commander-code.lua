@@ -3520,25 +3520,7 @@ local function SpawnAndTask(action, spawnTemplate, spawnAirbase, coalitionStr, p
     				SpawnObj:SpawnAtAirbase(spawnAirbase, SPAWN.Takeoff.Hot, nil)
     			end
             end
-
---			if isHelo and spawnCoords and #spawnCoords > 0 then
---				-- Helos: spawn on the ground exactly where the static was, so they lift off from there
---				SpawnObj:SpawnFromCoordinate(spawnCoords[1])
---			elseif action.task == "INTERCEPT" then
---				SpawnObj:SpawnAtAirbase(spawnAirbase, SPAWN.Takeoff.Runway, nil)
---			else
---				if parkingIDs and #parkingIDs > 0 then
---					SpawnObj:SpawnAtParkingSpot(spawnAirbase, parkingIDs, SPAWN.Takeoff.Cold)
---				else
---					SpawnObj:SpawnAtAirbase(spawnAirbase, SPAWN.Takeoff.Hot, nil)
---				end
---			end
---        else
---			if spawnCoords and #spawnCoords > 0 then
---                SpawnObj:SpawnFromCoordinate(spawnCoords[1])
-  --          else
-    --            env.info("AEM Commander: Missing airbase and coordinates to spawn air group " .. spawnTemplate)
-      --      end
+            
         end
     end
 end

@@ -308,8 +308,12 @@ function routeDCSMessage(msg) {
         const planPath = getPlanPath(incomingMission);
         const planRes = plan.load(planPath);
         const planUi = (m, t) => { logger.info(`[plan] ${m}`); if (mainWindow) mainWindow.webContents.send('log-message', m, t); };
-        if (planRes.loaded) planUi(`Mission plan loaded (${Object.keys(plan.data.goals).length} goal entries): ${planPath}`, 'success');
-        else if (planRes.errors.length === 0) logger.info(`[plan] No mission plan found (expected at ${planPath})`);
+        if (planRes.loaded) {
+            planUi(`Mission plan loaded (${Object.keys(plan.data.goals).length} goal entries): ${planPath}`, 'success');
+        } else if (planRes.errors.length === 0) {
+            logger.info(`[plan] No mission plan found (expected at ${planPath})`);
+            planUi(`No mission plan found for "${incomingMission}". Goals from the plan will not apply.`, 'info');
+        }
         planRes.errors.forEach(e => planUi(`Mission plan error: ${e}`, 'error'));
         planRes.warnings.forEach(w => planUi(`Mission plan: ${w}`, 'error'));
         if (persistence.currentFile) {
@@ -530,7 +534,7 @@ function routeDCSMessage(msg) {
                         break;
                     case 'csar':
                         state[coal].eventThreatBonus = (state[coal].eventThreatBonus || 0) + 30;
-                        goalManager.csarDown(coal, event);          // goal for us + enemy-csar goal for the other side
+                        goalManager.csarDown(coal, event);  // goal for us + enemy-csar goal for the other side
                         persistThreat();
                         break;
                     case 'rescued':
@@ -944,7 +948,15 @@ ipcMain.handle('inject-lua-script', async (event, settings) => {
 
     if (canceled || filePaths.length === 0) return false;
     const selectedMiz = filePaths[0];
-    const missionName = path.basename(selectedMiz, '.miz');
+    let missionName = path.basename(selectedMiz, '.miz');
+    try {
+        const z = new AdmZip(selectedMiz);
+        const e = z.getEntry('l10n/DEFAULT/aem-commander-values.lua');
+        if (e) {
+            const m = z.readAsText(e, 'utf8').match(/MISSION_NAME\s*=\s*"([^"]+)"/);
+            if (m) missionName = m[1];
+        }
+    } catch (err) { logger.warn(`Could not read existing MISSION_NAME: ${err.message}`); }
 
     const scriptsDir = app.isPackaged ? path.join(process.resourcesPath, 'lua_scripts') : path.join(__dirname, 'lua_scripts');
     const readFileSafe = (fileName) => {
