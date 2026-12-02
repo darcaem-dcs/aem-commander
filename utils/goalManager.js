@@ -477,6 +477,12 @@ class GoalManager {
         }
         this.issues = out;
     }
+
+    /** The player's flight left but AI replaces it: keep the assignment, the 'activated' event will rebind it. */
+    unbindGroup(groupName) {
+        for (const g of this.goals.values())
+            g.assignments.forEach(a => { if (a.group === groupName) { a.group = null; a.at = Date.now(); } });
+    }
 }
 
 module.exports = GoalManager;
