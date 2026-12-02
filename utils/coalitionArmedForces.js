@@ -14,6 +14,7 @@ class ActiveGroup {
 		this.heading = heading;
 		this.reservedNames = new Set();   // units held for scripted orders
 		this.reservedUnits = [];          // ...kept here, invisible to the commander
+		this.consumedObjects = new Map();
 	}
 	
 	toJson() {
@@ -140,10 +141,18 @@ class CoalitionArmedForces {
 		if (!this.availableUnits || this.availableUnits.length == 0) return false;
 		const index = this.availableUnits.findIndex(unit => unit.name === name);
 		if (index != -1) {
+			this.consumedObjects.set(name, this.availableUnits[index]);
 			this.availableUnits.splice(index, 1);
 			return true;
 		}
 		return false;
+	}
+
+	restoreAvailableUnit(name) {
+		this.consumedStatics.delete(name);
+		const u = this.consumedObjects.get(name);
+		this.consumedObjects.delete(name);
+		if (u && !(this.availableUnits || []).some(x => x.name === name)) this.availableUnits.push(u);
 	}
 	
 	addActiveGroup(name, type, category, mission, lat, lon, airbase, units, heading = 0) {

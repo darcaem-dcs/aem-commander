@@ -1,4 +1,4 @@
---
+-- Package Manager Scheduler (Monitors RV Points and Go/No-Go criteria)--
 -- json.lua
 --
 -- Copyright (c) 2019 rxi
@@ -1472,7 +1472,7 @@ local function GetActiveForcesData(ActiveSet)
                 alt_ft = alt_ft,
                 speed_kts = speed_kts,
                 airbase = airbaseName,
-                mission = GetMissionsFromName(groupName),
+                mission = (AEM_PlayerTasks and AEM_PlayerTasks[groupName] and { AEM_PlayerTasks[groupName].task }) or GetMissionsFromName(groupName),
                 type = unitType,
                 id = groupName,
                 heading = math.floor(heading or 0),
@@ -3229,79 +3229,225 @@ local function RouteHeloDrop(group, targetCoord, speed, altitude, taskType, coal
 
 end
 
+-- ======================================================================
+-- PACKAGE MANAGER (rendezvous packages) with human members
+--
+-- A package member is either
+--   AI    : { flightGroup, mooseGroup, task, combatMission, rvMission, targetCoord, altitude, speed }
+--   human : { human = true, unit, gname, gid, rec, task, targetCoord, ... }   (added by player_tasking.lua)
+-- ======================================================================
+
+AEM_Packages = AEM_Packages or {}
+AEM_PlayerTasks = AEM_PlayerTasks or {}
+
+local RV_RADIUS = 15000        -- metres: a member counts as "at the RV" inside this radius
+
+local function MemberAlive(m)
+    if m.human then
+        if m.released then return false end
+        local ok, alive = pcall(function() return m.unit:isExist() and m.unit:getLife() > 0 end)
+        return ok and alive and AEM_PlayerTasks[m.gname] == m.rec
+    end
+    return m.mooseGroup:IsAlive()
+end
+
+local function MemberCoord(m)
+    if m.human then return COORDINATE:NewFromVec3(m.unit:getPoint()) end
+    return m.mooseGroup:GetCoordinate()
+end
+
+-- Unique ids for F10 map marks (shared with player_tasking.lua)
+function AEM_NextMarkId()
+    AEM_MarkCounter = (AEM_MarkCounter or 90000) + 1
+    return AEM_MarkCounter
+end
+
+-- Same key the AI flights always used: goal name, or rounded coordinates
+function AEM_PackageBaseKey(action)
+    local t = action.target_area
+    return action.target_name or string.format("TGT_%.0f_%.0f", t.lat, t.long)
+end
+
+--- Finds the package a flight must join, or creates it (extracted from SpawnAndTask).
+-- opts.preferredKey : join exactly this package if it is still assembling
+-- opts.ignoreAge    : skip the "older than 2 minutes = new wave" rule (humans take longer to answer)
+function AEM_JoinPackage(baseKey, targetCoord, startCoord, speed, opts)
+    opts = opts or {}
+    local now = timer.getTime()
+    local pkgKey = opts.preferredKey
+    local pkg = pkgKey and AEM_Packages[pkgKey]
+
+    if not (pkg and pkg.state == "ASSEMBLY") then
+        pkgKey = baseKey
+        local wave = 1
+        while AEM_Packages[pkgKey] and (AEM_Packages[pkgKey].state ~= "ASSEMBLY"
+                or (not opts.ignoreAge and now - AEM_Packages[pkgKey].creationTime > 120)) do
+            wave = wave + 1
+            pkgKey = baseKey .. "_Wave" .. wave
+        end
+        pkg = AEM_Packages[pkgKey]
+    end
+
+    if not pkg then
+        local bearingToStart = targetCoord:HeadingTo(startCoord)
+        local totalDist = startCoord:Get2DDistance(targetCoord)
+        local rvDist = math.max(20000, math.min(totalDist * 0.4, 60000))
+        pkg = {
+            rvCoord = targetCoord:Translate(rvDist, bearingToStart),
+            groups = {},
+            requiredTasks = {},
+            state = "ASSEMBLY",
+            creationTime = now,
+            timeout = now + 1800,
+            pushSpeed = speed
+        }
+        AEM_Packages[pkgKey] = pkg
+    end
+
+    if speed < pkg.pushSpeed then pkg.pushSpeed = speed end
+    return pkgKey, pkg
+end
+
+-- An assembling package of that target with at least one live member (or nil)
+function AEM_FindOpenPackage(baseKey)
+    for key, pkg in pairs(AEM_Packages) do
+        if pkg.state == "ASSEMBLY" and (key == baseKey or string.find(key, baseKey .. "_Wave", 1, true) == 1) then
+            for _, m in ipairs(pkg.groups) do
+                if MemberAlive(m) then return key end
+            end
+        end
+    end
+    return nil
+end
+
+function AEM_PackageStatusText(pkgKey)
+    local pkg = AEM_Packages[pkgKey]
+    if not pkg then return "No package." end
+    local lines = { string.format("PACKAGE %s [%s]", pkgKey, pkg.state) }
+    for _, m in ipairs(pkg.groups) do
+        if MemberAlive(m) then
+            local who = m.human and ("player " .. m.gname) or m.mooseGroup:GetName()
+            local where = "-"
+            if pkg.state == "ASSEMBLY" then
+                local d = math.floor(MemberCoord(m):Get2DDistance(pkg.rvCoord) / 1000)
+                where = (d * 1000 <= RV_RADIUS) and "at RV" or (d .. " km from RV")
+            end
+            table.insert(lines, string.format("- %s %s: %s", m.task, who, where))
+        end
+    end
+    if pkg.state == "ASSEMBLY" then
+        table.insert(lines, string.format("RV: %s", pkg.rvCoord:ToStringLLDDM()))
+        table.insert(lines, string.format("Pushes when everybody is at the RV, or in %d min at the latest.",
+            math.max(0, math.ceil((pkg.timeout - timer.getTime()) / 60))))
+    end
+    return table.concat(lines, "\n")
+end
+
+function AEM_MarkPackageRV(pkgKey, sideNum)
+    local pkg = AEM_Packages[pkgKey]
+    if not pkg or pkg.markId then return end
+    pkg.markId = AEM_NextMarkId()
+    pcall(trigger.action.circleToAll, sideNum, pkg.markId, pkg.rvCoord:GetVec3(), 4000,
+        { 1, 1, 0, 1 }, { 1, 1, 0, 0.12 }, 4, true, "RV " .. pkgKey)
+end
+
+function AEM_RemovePackageMark(pkg)
+    if pkg.markId then
+        pcall(trigger.action.removeMark, pkg.markId)
+        pkg.markId = nil
+    end
+end
+
 -- Package Manager Scheduler (Monitors RV Points and Go/No-Go criteria)
 SCHEDULER:New(nil, function()
     local timeNow = timer.getTime()
     for pkgKey, pkg in pairs(AEM_Packages) do
-        
+
         if pkg.state == "ASSEMBLY" or pkg.state == "PUSH" then
             local allAtRV = true
             local aliveCount = 0
             local aliveTasks = {}
 
-            for _, grpData in ipairs(pkg.groups) do
-                if grpData.mooseGroup:IsAlive() then
+            for _, m in ipairs(pkg.groups) do
+                if MemberAlive(m) then
                     aliveCount = aliveCount + 1
-                    aliveTasks[grpData.task] = true 
-                    
+                    aliveTasks[m.task] = true
+
                     if pkg.state == "ASSEMBLY" then
-                        local currentCoord = grpData.mooseGroup:GetCoordinate()
-                        local dist = currentCoord:Get2DDistance(pkg.rvCoord)
-                        if dist > 15000 then
-                            allAtRV = false
+                        local atRV = MemberCoord(m):Get2DDistance(pkg.rvCoord) <= RV_RADIUS
+                        if not atRV then allAtRV = false end
+                        if m.human and atRV and not m.announcedRV then
+                            m.announcedRV = true
+                            trigger.action.outTextForGroup(m.gid, "At the RV. Hold and wait for the push.\n" .. AEM_PackageStatusText(pkgKey), 15)
                         end
                     end
                 end
             end
 
+            -- A replacement flight is being spawned for a member that left: do not abort meanwhile
             local missingCriticalTask = false
             local failedTaskName = ""
-            
-            for reqTask, _ in pairs(pkg.requiredTasks) do
-                if not aliveTasks[reqTask] then
-                    missingCriticalTask = true
-                    failedTaskName = reqTask
-                    break
+            if timeNow >= (pkg.grace or 0) then
+                for reqTask, _ in pairs(pkg.requiredTasks) do
+                    if not aliveTasks[reqTask] then
+                        missingCriticalTask = true
+                        failedTaskName = reqTask
+                        break
+                    end
                 end
             end
 
             if missingCriticalTask then
                 pkg.state = "ABORTED"
+                AEM_RemovePackageMark(pkg)
                 messageToAll("AEM Commander: Strike Package " .. pkgKey .. " ABORTED! Lost all " .. failedTaskName .. " cover. RTB ordered.", 15)
-                
-                for _, grpData in ipairs(pkg.groups) do
-                    if grpData.mooseGroup:IsAlive() then
-                        if grpData.rvMission then grpData.rvMission:Cancel() end
-                        if grpData.combatMission then grpData.combatMission:Cancel() end
-                        grpData.mooseGroup:ClearTasks()
-                        grpData.mooseGroup:RouteRTB()
+
+                for _, m in ipairs(pkg.groups) do
+                    if MemberAlive(m) then
+                        if m.human then
+                            trigger.action.outTextForGroup(m.gid, "HQ: package aborted (no " .. failedTaskName .. " cover left). Return to base.", 20)
+                            if AEM_EndPlayerTask then AEM_EndPlayerTask(m.rec, "package_aborted") end
+                        else
+                            if m.rvMission then m.rvMission:Cancel() end
+                            if m.combatMission then m.combatMission:Cancel() end
+                            m.mooseGroup:ClearTasks()
+                            m.mooseGroup:RouteRTB()
+                        end
                     end
                 end
-                
+
             elseif pkg.state == "ASSEMBLY" then
                 if (allAtRV and aliveCount > 0) or (timeNow > pkg.timeout and aliveCount > 0) then
                     pkg.state = "PUSH"
+                    AEM_RemovePackageMark(pkg)
                     messageToAll("AEM Commander: Strike Package " .. pkgKey .. " assembled. PUSHING to target at " .. math.floor(pkg.pushSpeed) .. " kts!", 15)
 
-                    for _, grpData in ipairs(pkg.groups) do
-                        if grpData.mooseGroup:IsAlive() then
-                            if grpData.rvMission then
-                                grpData.rvMission:Cancel()
+                    for _, m in ipairs(pkg.groups) do
+                        if MemberAlive(m) then
+                            if m.human then
+                                trigger.action.outTextForGroup(m.gid, string.format(
+                                    "PACKAGE PUSH: proceed to the target at %s. Package speed %d kts.",
+                                    m.targetCoord:ToStringLLDDM(), math.floor(pkg.pushSpeed)), 25)
+                            else
+                                if m.rvMission then m.rvMission:Cancel() end
+                                -- Attack speed is synchronised to the slowest member (pkg.pushSpeed)
+                                m.flightGroup:AddWaypoint(m.targetCoord, pkg.pushSpeed, nil, m.altitude, true)
+                                m.flightGroup:AddMission(m.combatMission)
                             end
-                            -- Sincronizamos la velocidad de ataque a la del miembro más lento (pkg.pushSpeed)
-                            grpData.flightGroup:AddWaypoint(grpData.targetCoord, pkg.pushSpeed, nil, grpData.altitude, true)
-                            grpData.flightGroup:AddMission(grpData.combatMission)
                         end
                     end
                 end
             end
-            
+
             if aliveCount == 0 then
                 pkg.state = "DEAD"
+                AEM_RemovePackageMark(pkg)
             end
         end
     end
 end, {}, 5, 10)
+
+-- End of package manager
 
 local function GetClosestParkingSpot(airbaseObj, targetCoord)
     local dcsAirbase = airbaseObj:GetDCSObject()
@@ -3443,53 +3589,22 @@ local function SpawnAndTask(action, spawnTemplate, spawnAirbase, coalitionStr, p
                     FlightGroup:AddMission(combatMission)
 				else
 					-- SISTEMA DE OLEADAS (WAVES)
-					local basePkgKey = action.target_name or string.format("TGT_%.0f_%.0f", targetLat, targetLon)
-					local pkgKey = basePkgKey
-					
-					local waveCounter = 1
-					-- Si el paquete ya hizo PUSH o lleva más de 2 minutos ensamblándose, creamos una nueva oleada
-					while AEM_Packages[pkgKey] and (AEM_Packages[pkgKey].state ~= "ASSEMBLY" or (timer.getTime() - AEM_Packages[pkgKey].creationTime > 120)) do
-						waveCounter = waveCounter + 1
-						pkgKey = basePkgKey .. "_Wave" .. waveCounter
-					end
+					local pkgKey, pkg = AEM_JoinPackage(AEM_PackageBaseKey(action), targetCoord, startCoord, speed, { preferredKey = action.join_package })
+                    local rvMission = AUFTRAG:NewORBIT(pkg.rvCoord, altitude, speed)
+                    FlightGroup:AddWaypoint(pkg.rvCoord, speed, nil, altitude, true)
+                    FlightGroup:AddMission(rvMission)
 
-					if not AEM_Packages[pkgKey] then
-						local bearingToStart = targetCoord:HeadingTo(startCoord)
-						local totalDist = startCoord:Get2DDistance(targetCoord)
-						local rvDist = math.max(20000, math.min(totalDist * 0.4, 60000))
-						
-						AEM_Packages[pkgKey] = {
-							rvCoord = targetCoord:Translate(rvDist, bearingToStart),
-							groups = {},
-							requiredTasks = {},
-							state = "ASSEMBLY",
-							creationTime = timer.getTime(),
-							timeout = timer.getTime() + 1800,
-							pushSpeed = speed -- Inicializamos con la velocidad del primer grupo
-						}
-					end
-					
-					-- Sincronizamos la velocidad del paquete a la del grupo más lento
-					if speed < AEM_Packages[pkgKey].pushSpeed then
-						AEM_Packages[pkgKey].pushSpeed = speed
-					end
-					
-					local rvMission = AUFTRAG:NewORBIT(AEM_Packages[pkgKey].rvCoord, altitude, speed)
-					FlightGroup:AddWaypoint(AEM_Packages[pkgKey].rvCoord, speed, nil, altitude, true)
-					FlightGroup:AddMission(rvMission)
-					
-					table.insert(AEM_Packages[pkgKey].groups, {
-						flightGroup = FlightGroup,
-						mooseGroup = NewGroup,
-						task = taskType,
-						combatMission = combatMission,
-						rvMission = rvMission,
-						targetCoord = targetCoord,
-						altitude = altitude,
-						speed = speed
-					})
-					
-					AEM_Packages[pkgKey].requiredTasks[taskType] = true
+                    table.insert(pkg.groups, {
+                        flightGroup = FlightGroup,
+                        mooseGroup = NewGroup,
+                        task = taskType,
+                        combatMission = combatMission,
+                        rvMission = rvMission,
+                        targetCoord = targetCoord,
+                        altitude = altitude,
+                        speed = speed
+                    })
+                    pkg.requiredTasks[taskType] = true
 				end
 			end
 		end
@@ -3523,6 +3638,401 @@ local function SpawnAndTask(action, spawnTemplate, spawnAirbase, coalitionStr, p
             
         end
     end
+end
+
+-- ======================================================================
+-- PLAYER TASKING (v2: package membership + abort)
+--
+-- Before a "new" order spawns AI, offer it to the human pilots of that
+-- coalition through the F10 menu. Accept = the player flies it (nothing is
+-- spawned, reserves stay in place). Reject / timeout = AI is spawned as before.
+-- Once taken, the player gets an F10 submenu: briefing / package status, and abort.
+--
+-- Values file (aem-commander-values.lua), all optional:
+--   MODULE_PLAYER_TASKING       = true
+--   PLAYER_TASK_TIMEOUT         = 60     -- seconds the player has to answer the offer
+--   PLAYER_TASK_MAX_MINUTES     = 90     -- a taken task is released after this
+--   PLAYER_TASK_RV_WAIT_MINUTES = 20     -- max time a package waits for a human to reach the RV
+--   PLAYER_TASK_TASKS           = {"CAP","CAS","SEAD","STRIKE","ESCORT"}
+-- ======================================================================
+
+if MODULE_PLAYER_TASKING == nil then MODULE_PLAYER_TASKING = false end
+PLAYER_TASK_TIMEOUT         = PLAYER_TASK_TIMEOUT or 60
+PLAYER_TASK_MAX_MINUTES     = PLAYER_TASK_MAX_MINUTES or 90
+PLAYER_TASK_RV_WAIT_MINUTES = PLAYER_TASK_RV_WAIT_MINUTES or 20
+
+local PLAYER_TASK_SET = {}
+for _, t in ipairs(PLAYER_TASK_TASKS or { "CAP", "CAS", "SEAD", "STRIKE", "ESCORT" }) do
+    PLAYER_TASK_SET[string.upper(t)] = true
+end
+-- Tasks that SpawnAndTask puts in a rendezvous package (INTERCEPT, border CAP and transports are not)
+local PACKAGE_TASKS = { CAP = true, ESCORT = true, CAS = true, SEAD = true, STRIKE = true }
+
+local AEM_OfferSeq = 0
+local AEM_OpenOffers = {}                       -- offer id -> offer (unresolved ones only)
+AEM_PlayerTasks = AEM_PlayerTasks or {}         -- player group name -> active task record
+
+local function offerSide(coalitionStr)
+    return (string.upper(coalitionStr) == "RED") and coalition.side.RED or coalition.side.BLUE
+end
+
+-- Players of the coalition that could fly this order (works in SP and MP)
+local function GetEligiblePlayers(staticCategory, coalitionStr)
+    local list = {}
+    local players = coalition.getPlayers(offerSide(coalitionStr)) or {}
+    for _, u in pairs(players) do
+        local ok, entry = pcall(function()
+            if not (u and u:isExist() and u:getLife() > 0) then return nil end
+            local grp = u:getGroup()
+            local desc = u:getDesc()
+            if not (grp and desc) then return nil end
+            local isHelo  = desc.category == Unit.Category.HELICOPTER
+            local isPlane = desc.category == Unit.Category.AIRPLANE
+            local fits = (staticCategory == "Helo" and isHelo) or (staticCategory == "Air" and isPlane)
+            if not fits or AEM_PlayerTasks[grp:getName()] then return nil end
+            return { unit = u, group = grp, gid = grp:getID(), gname = grp:getName(), category = isHelo and "Helo" or "Air" }
+        end)
+        if ok and entry then table.insert(list, entry) end
+    end
+    return list
+end
+
+local function BuildBriefing(action, coalitionStr, timeout)
+    local t = action.target_area
+    local coord = COORDINATE:NewFromLLDD(t.lat, t.long)
+    local n = action.unit_count or #(action.unit_names or {})
+    local lines = {
+        string.format("HQ TASKING: %s", action.task),
+        string.format("Package: %d x %s from %s", n, tostring(action.unit_type), action.airbase or "the field"),
+    }
+    if action.target_name then table.insert(lines, "Target: " .. action.target_name) end
+    table.insert(lines, "Position: " .. coord:ToStringLLDDM())
+    local ref = coalition.getMainRefPoint(offerSide(coalitionStr))
+    if ref then
+        local be = COORDINATE:NewFromVec3(ref)
+        table.insert(lines, string.format("Bullseye: %03d / %d NM",
+            math.floor(be:HeadingTo(coord)), math.floor(UTILS.MetersToNM(be:Get2DDistance(coord)))))
+    end
+    if action.rationale and action.rationale ~= "" then table.insert(lines, "Reason: " .. action.rationale) end
+    if timeout then
+        table.insert(lines, string.format("F10 > HQ tasking: Accept or Reject. No answer in %ds = AI flies it.", timeout))
+    end
+    return table.concat(lines, "\n")
+end
+
+local function ClearOfferMenus(offer)
+    for gid, path in pairs(offer.menus) do
+        pcall(missionCommands.removeItemForGroup, gid, path)
+    end
+    offer.menus = {}
+end
+
+-- ---------- end of a taken task ----------
+
+--- result: "lost" | "landed" | "timeout" | "aborted" | "package_aborted"
+-- Global: the package manager calls it when a package is aborted.
+function AEM_EndPlayerTask(rec, result)
+    if AEM_PlayerTasks[rec.gname] ~= rec then return end
+    AEM_PlayerTasks[rec.gname] = nil
+    pcall(missionCommands.removeItemForGroup, rec.gid, rec.menu)
+    if rec.markId then pcall(trigger.action.removeMark, rec.markId) end
+    if rec.member then rec.member.released = true end
+
+    local pkg = rec.pkgKey and AEM_Packages[rec.pkgKey] or nil
+    local pushed = pkg ~= nil and pkg.state ~= "ASSEMBLY"
+
+    -- Should HQ hand the task to AI? Only if the package has not pushed yet (or there is no package).
+    -- A dead pilot is a loss, not a hand-over.
+    local replace = false
+    if result == "aborted" then
+        replace = not pushed
+    elseif result == "landed" or result == "timeout" then
+        replace = (pkg ~= nil and pkg.state == "ASSEMBLY")
+    end
+
+    if replace then
+        if pkg then pkg.grace = timer.getTime() + 20 end         -- do not abort the package while the substitute spawns
+        local copy = {}
+        for k, v in pairs(rec.action) do copy[k] = v end
+        copy.join_package = rec.pkgKey                            -- join the same package if it is still assembling
+        timer.scheduleFunction(function() rec.execute(copy, rec.orderCoalition) return nil end,
+            nil, timer.getTime() + 1)
+    end
+
+    pcall(trigger.action.outTextForGroup, rec.gid, string.format(
+        "HQ: %s task closed (%s).%s", rec.task, result, replace and " An AI flight takes over." or ""), 12)
+    env.info("AEM Commander: player task " .. rec.task .. " of " .. rec.gname .. " ended: " .. result)
+
+    PushEvent(rec.side, {
+        type = "player_task", coalition = rec.side, state = "ended", result = result, replaced = replace,
+        orderId = rec.orderId, groupName = rec.gname, task = rec.task, targetName = rec.targetName
+    })
+    FlushEvents()
+end
+
+local function WatchPlayerTask(rec)
+    timer.scheduleFunction(function(_, now)
+        if AEM_PlayerTasks[rec.gname] ~= rec then return nil end
+        local alive, inAir = false, false
+        pcall(function()
+            alive = rec.unit:isExist() and rec.unit:getLife() > 0
+            inAir = alive and rec.unit:inAir()
+        end)
+        if inAir then rec.wasAirborne = true end
+        if not alive then AEM_EndPlayerTask(rec, "lost") return nil end
+        if rec.wasAirborne and not inAir then AEM_EndPlayerTask(rec, "landed") return nil end
+        if now > rec.deadline then AEM_EndPlayerTask(rec, "timeout") return nil end
+        return now + 15
+    end, nil, timer.getTime() + 15)
+end
+
+-- ---------- F10 commands of a taken task ----------
+
+local function ShowTaskStatus(rec, prefix)
+    local text = (prefix and (prefix .. "\n\n") or "") .. rec.briefing
+    if rec.pkgKey and AEM_Packages[rec.pkgKey] then
+        text = text .. "\n\n" .. AEM_PackageStatusText(rec.pkgKey)
+            .. "\nReach the RV, hold, and wait for the PUSH call."
+    else
+        text = text .. "\n\nNo package: fly the task independently."
+    end
+    trigger.action.outTextForGroup(rec.gid, text, 30)
+end
+
+local function AbortPlayerTask(rec)
+    trigger.action.outTextForGroup(rec.gid, "HQ: abort acknowledged.", 8)
+    AEM_EndPlayerTask(rec, "aborted")
+end
+
+-- ---------- joining a rendezvous package ----------
+
+local function HasSiblingOffer(baseKey, except)
+    for _, o in pairs(AEM_OpenOffers) do
+        if o ~= except and not o.resolved and o.baseKey == baseKey then return true end
+    end
+    return false
+end
+
+-- Only when the task is package material AND there is someone to rendezvous with:
+-- an assembling package of the same target, or a sibling order that is about to be flown by AI.
+local function JoinHumanToPackage(offer, rec, p, companions)
+    local a = offer.action
+    local task = string.upper(a.task)
+    if not PACKAGE_TASKS[task] or a.cap or p.category ~= "Air" then return end
+    if not (AEM_FindOpenPackage(offer.baseKey) or companions) then return end
+
+    local t = a.target_area
+    local targetCoord = COORDINATE:NewFromLLDD(t.lat, t.long)
+    local startCoord = COORDINATE:NewFromVec3(p.unit:getPoint())
+    local speed = 400
+
+    local pkgKey, pkg = AEM_JoinPackage(offer.baseKey, targetCoord, startCoord, speed, { ignoreAge = true })
+    local member = {
+        human = true, unit = p.unit, gname = p.gname, gid = p.gid, rec = rec,
+        task = task, targetCoord = targetCoord, altitude = 20000, speed = speed
+    }
+    table.insert(pkg.groups, member)
+    pkg.requiredTasks[task] = true
+    pkg.timeout = math.min(pkg.timeout, timer.getTime() + PLAYER_TASK_RV_WAIT_MINUTES * 60)
+
+    rec.pkgKey, rec.member = pkgKey, member
+    AEM_MarkPackageRV(pkgKey, offerSide(offer.coalitionStr))
+end
+
+-- ---------- offer resolution ----------
+
+local function CloseOffer(offer)
+    offer.resolved = true
+    ClearOfferMenus(offer)
+    AEM_OpenOffers[offer.id] = nil
+end
+
+local function FallbackToAI(offer, state)
+    if offer.resolved then return end
+    CloseOffer(offer)
+    for gid, _ in pairs(offer.groupIds) do
+        trigger.action.outTextForGroup(gid, "HQ: tasking handed to AI.", 10)
+    end
+    local side = string.lower(offer.coalitionStr)
+    PushEvent(side, { type = "player_task", coalition = side, state = state, orderId = offer.id,
+        task = offer.action.task, targetName = offer.action.target_name })
+    offer.execute(offer.action, offer.coalitionStr)      -- same path as before: consumes statics and spawns
+end
+
+local function AcceptOffer(offer, p)
+    if offer.resolved then return end
+    if AEM_PlayerTasks[p.gname] then
+        trigger.action.outTextForGroup(p.gid, "HQ: you already have an active task. Abort it first.", 8)
+        return
+    end
+
+    local a = offer.action
+    local side = string.lower(offer.coalitionStr)
+    local companions = HasSiblingOffer(offer.baseKey, offer)     -- before the siblings are resolved below
+    CloseOffer(offer)
+
+    local rec = {
+        gname = p.gname, gid = p.gid, unit = p.unit, side = side, orderCoalition = offer.coalitionStr,
+        orderId = offer.id, action = a, execute = offer.execute,
+        task = string.upper(a.task), targetName = a.target_name,
+        deadline = timer.getTime() + PLAYER_TASK_MAX_MINUTES * 60, wasAirborne = false,
+        briefing = BuildBriefing(a, offer.coalitionStr)
+    }
+    AEM_PlayerTasks[p.gname] = rec
+
+    -- Map circle on the target, visible to the coalition
+    local t = a.target_area
+    rec.markId = AEM_NextMarkId()
+    pcall(trigger.action.circleToAll, offerSide(offer.coalitionStr), rec.markId,
+        COORDINATE:NewFromLLDD(t.lat, t.long):GetVec3(), 5000,
+        { 0, 0.4, 1, 1 }, { 0, 0.4, 1, 0.15 }, 2, true, "HQ task: " .. a.task .. " " .. (a.target_name or ""))
+
+    JoinHumanToPackage(offer, rec, p, companions)
+
+    -- F10: briefing / package status, and abort (with confirmation)
+    local root = missionCommands.addSubMenuForGroup(p.gid, string.format("HQ task: %s -> %s", a.task, a.target_name or "area"))
+    missionCommands.addCommandForGroup(p.gid, "Briefing / package status", root, function() ShowTaskStatus(rec) end)
+    local abortMenu = missionCommands.addSubMenuForGroup(p.gid, "Abort task...", root)
+    missionCommands.addCommandForGroup(p.gid, "CONFIRM abort", abortMenu, function() AbortPlayerTask(rec) end)
+    rec.menu = root
+
+    ShowTaskStatus(rec, "HQ: task accepted, good hunting. Target marked on the F10 map.")
+    for gid, _ in pairs(offer.groupIds) do
+        if gid ~= p.gid then trigger.action.outTextForGroup(gid, "HQ: task taken by another pilot.", 10) end
+    end
+
+    PushEvent(side, {
+        type = "player_task", coalition = side, state = "accepted", orderId = offer.id,
+        task = a.task, targetName = a.target_name, unitNames = a.unit_names,
+        groupName = p.gname, playerName = p.unit:getPlayerName(), packageKey = rec.pkgKey
+    })
+    FlushEvents()
+    WatchPlayerTask(rec)
+
+    -- One task per pilot: leave every other pending offer. If nobody is left, AI flies it now
+    -- (siblings of the same target join the package this pilot just joined or created).
+    for _, o in pairs(AEM_OpenOffers) do
+        if not o.resolved and o.menus[p.gid] then
+            pcall(missionCommands.removeItemForGroup, p.gid, o.menus[p.gid])
+            o.menus[p.gid] = nil
+            o.groupIds[p.gid] = nil
+            o.pending = o.pending - 1
+            if o.pending <= 0 then
+                if rec.pkgKey and o.baseKey == offer.baseKey then o.action.join_package = rec.pkgKey end
+                FallbackToAI(o, "declined")
+            end
+        end
+    end
+end
+
+local function RejectOffer(offer, p)
+    if offer.resolved then return end
+    pcall(missionCommands.removeItemForGroup, p.gid, offer.menus[p.gid])
+    offer.menus[p.gid] = nil
+    offer.groupIds[p.gid] = nil
+    offer.pending = offer.pending - 1
+    trigger.action.outTextForGroup(p.gid, "HQ: roger, rejected.", 8)
+    if offer.pending <= 0 then FallbackToAI(offer, "rejected") end     -- everybody said no
+end
+
+-- Returns true if the order was offered (the caller must NOT execute it now)
+function AEM_TryOfferToPlayer(action, coalitionStr, execute)
+    if not MODULE_PLAYER_TASKING then return false end
+    if not PLAYER_TASK_SET[string.upper(action.task or "")] then return false end
+    if not (action.target_area and action.unit_names and action.unit_names[1]) then return false end
+
+    local firstStatic = STATIC:FindByName(action.unit_names[1], false)
+    if not (firstStatic and firstStatic:IsAlive()) then return false end
+
+    local players = GetEligiblePlayers(GetCategoryFromDCSStatic(firstStatic), coalitionStr)
+    if #players == 0 then return false end
+
+    AEM_OfferSeq = AEM_OfferSeq + 1
+    local offer = {
+        id = "OFFER_" .. AEM_OfferSeq, action = action, coalitionStr = coalitionStr, execute = execute,
+        baseKey = AEM_PackageBaseKey(action),
+        resolved = false, menus = {}, groupIds = {}, pending = #players
+    }
+    AEM_OpenOffers[offer.id] = offer
+
+    local text = BuildBriefing(action, coalitionStr, PLAYER_TASK_TIMEOUT)
+    local title = string.format("HQ tasking: %s -> %s", action.task, action.target_name or "area")
+
+    for _, p in ipairs(players) do
+        local root = missionCommands.addSubMenuForGroup(p.gid, title)
+        missionCommands.addCommandForGroup(p.gid, "ACCEPT task", root, function() AcceptOffer(offer, p) end)
+        missionCommands.addCommandForGroup(p.gid, "REJECT (AI will fly it)", root, function() RejectOffer(offer, p) end)
+        offer.menus[p.gid] = root
+        offer.groupIds[p.gid] = true
+        trigger.action.outTextForGroup(p.gid, text, 30)
+    end
+
+    timer.scheduleFunction(function() FallbackToAI(offer, "expired") return nil end,
+        nil, timer.getTime() + PLAYER_TASK_TIMEOUT)
+
+    local side = string.lower(coalitionStr)
+    PushEvent(side, { type = "player_task", coalition = side, state = "offered", orderId = offer.id,
+        task = action.task, targetName = action.target_name })
+    return true
+end
+
+-- End of player tasking
+
+local function AEM_ExecuteNewOrder(action, coalitionStr)
+
+    local templateName = TEMPLATE_PREFIX..coalitionStr.." "..action.task.." "..action.unit_type
+			
+	local Airbase = nil
+    if action.airbase and action.airbase ~= "" then
+        Airbase = AIRBASE:FindByName(action.airbase)
+    end
+            
+	local TemplateGroup = GROUP:FindByName(templateName)
+            
+    if TemplateGroup then
+        local staticsConsumed = 0
+        local parkingIDs = {}
+		local spawnCoords = {}
+		local unitCategory = "Ground"
+				
+		for _, staticName in ipairs(action.unit_names) do
+            local staticObj = STATIC:FindByName(staticName, false)
+            if staticObj and staticObj:IsAlive() then
+                -- Guardamos la coordenada exacta y tipo antes de destruir el estático
+                unitCategory = GetCategoryFromDCSStatic(staticObj)
+                table.insert(spawnCoords, staticObj:GetCoordinate())
+                
+                -- Solo buscamos parking si hay una base aérea válida
+                if Airbase then
+                    local termID = GetClosestParkingSpot(Airbase, staticObj:GetCoordinate())
+                    if termID then
+                        table.insert(parkingIDs, termID)
+                    end
+                end
+                staticObj:Destroy()
+                staticsConsumed = staticsConsumed + 1
+            end
+        end
+    
+        if staticsConsumed > 0 then
+            timer.scheduleFunction(function(args)
+                SpawnAndTask(args.action, args.templateName, args.Airbase, args.coalitionStr, args.parkingIDs, args.spawnCoords, args.unitCategory)
+            end, {
+                action = action, 
+                templateName = templateName, 
+                Airbase = Airbase, 
+                coalitionStr = coalitionStr, 
+                parkingIDs = parkingIDs,
+                spawnCoords = spawnCoords,
+                unitCategory = unitCategory
+            }, timer.getTime() + 1.0)
+        else
+            env.info("AEM Commander: Requested static units were missing/dead.")
+        end
+    else
+        env.info("AEM Commander: Missing template for " .. templateName)
+    end
+
 end
 
 function ProcessAIOrders(actions, coalitionStr)
@@ -3681,57 +4191,8 @@ function ProcessAIOrders(actions, coalitionStr)
 
 		elseif action.action_type == "new" and action.unit_names then
             
-            local templateName = TEMPLATE_PREFIX..coalitionStr.." "..action.task.." "..action.unit_type
-			
-			local Airbase = nil
-            if action.airbase and action.airbase ~= "" then
-                Airbase = AIRBASE:FindByName(action.airbase)
-            end
-            
-			local TemplateGroup = GROUP:FindByName(templateName)
-            
-            if TemplateGroup then
-                local staticsConsumed = 0
-                local parkingIDs = {}
-				local spawnCoords = {}
-				local unitCategory = "Ground"
-				
-				for _, staticName in ipairs(action.unit_names) do
-                    local staticObj = STATIC:FindByName(staticName, false)
-                    if staticObj and staticObj:IsAlive() then
-                        -- Guardamos la coordenada exacta y tipo antes de destruir el estático
-						unitCategory = GetCategoryFromDCSStatic(staticObj)
-                        table.insert(spawnCoords, staticObj:GetCoordinate())
-                        
-                        -- Solo buscamos parking si hay una base aérea válida
-                        if Airbase then
-                            local termID = GetClosestParkingSpot(Airbase, staticObj:GetCoordinate())
-                            if termID then
-                                table.insert(parkingIDs, termID)
-                            end
-                        end
-                        staticObj:Destroy()
-                        staticsConsumed = staticsConsumed + 1
-                    end
-                end
-			
-				if staticsConsumed > 0 then
-                    timer.scheduleFunction(function(args)
-                        SpawnAndTask(args.action, args.templateName, args.Airbase, args.coalitionStr, args.parkingIDs, args.spawnCoords, args.unitCategory)
-                    end, {
-                        action = action, 
-                        templateName = templateName, 
-                        Airbase = Airbase, 
-                        coalitionStr = coalitionStr, 
-                        parkingIDs = parkingIDs,
-                        spawnCoords = spawnCoords,
-						unitCategory = unitCategory
-                    }, timer.getTime() + 1.0)
-                else
-                    env.info("AEM Commander: Requested static units were missing/dead.")
-                end
-            else
-                env.info("AEM Commander: Missing template for " .. templateName)
+            if not AEM_TryOfferToPlayer(action, coalitionStr, AEM_ExecuteNewOrder) then
+                AEM_ExecuteNewOrder(action, coalitionStr)
             end
 			
         elseif action.action_type == "existing" and action.group_name then

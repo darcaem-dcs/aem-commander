@@ -454,6 +454,27 @@ function routeDCSMessage(msg) {
                     logger.info(`Pilot rescued. Removed '${event.name}' from tracking.`);
                 }
             }
+
+            // 5. Player
+            if (event.type === 'player_task') {
+                const names = event.unitNames || [];
+                const log = (m, t = 'info') => mainWindow && mainWindow.webContents.send('log-message', m, t);
+                if (event.state === 'accepted') {
+                    names.forEach(n => forces.restoreAvailableUnit(n));
+                    goalManager.bindGroup(names, event.groupName);   // the assignment now belongs to the player
+                    ai(`${event.groupName} took the ${event.task} task for ${event.targetName || 'the area'}.`);
+                    log(`${event.playerName || event.groupName} accepted ${event.task}`, 'success');
+                } else if (event.state === 'ended') {
+                    if (event.replaced) goalManager.unbindGroup(event.groupName);
+                    else goalManager.releaseGroup(event.groupName, { lost: 'lost', landed: 'landed' }[event.result] || 'failed');
+                    const bad = !event.replaced && ['lost', 'aborted', 'package_aborted', 'timeout'].includes(event.result);
+                    ai(`Player task ${event.task} (${event.groupName}) ended: ${event.result}` +
+                    `${bad ? ' - task FAILED, assess if a re-tasking is necessary' : ''}.`);
+                } else {
+                    log(`Player tasking ${event.state}: ${event.task} ${event.targetName || ''}`);
+                }
+            }
+
         });
 		
         // Update state and notify renderer if any changes occurred
@@ -1062,6 +1083,13 @@ BFM_HARD_DECK_FT = ${settings.bfmDeck}
 
 -- Persistence
 PERSISTENCE_KEYWORD = "${settings.modulePersist ? settings.persistKeyword : 'DO_NOT_PERSIST_ANYTHING'}"
+
+-- Player tasking
+MODULE_PLAYER_TASKING = ${settings.modulePlayerTasking ? 'true' : 'false'}
+PLAYER_TASK_TIMEOUT = 60
+PLAYER_TASK_MAX_MINUTES = 90
+PLAYER_TASK_RV_WAIT_MINUTES = 20
+PLAYER_TASK_TASKS = {"CAP","CAS","SEAD","STRIKE","ESCORT", "CSAR"}
 `;
 
     filesToInject.push({ name: "aem-commander-values.lua", content: dynamicValuesContent });
