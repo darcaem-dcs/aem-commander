@@ -3268,6 +3268,13 @@ function AEM_PackageBaseKey(action)
     return action.target_name or string.format("TGT_%.0f_%.0f", t.lat, t.long)
 end
 
+function AEM_ComputeRV(targetCoord, startCoord)
+    local bearingToStart = targetCoord:HeadingTo(startCoord)
+    local totalDist = startCoord:Get2DDistance(targetCoord)
+    local rvDist = math.max(20000, math.min(totalDist * 0.4, 60000))
+    return targetCoord:Translate(rvDist, bearingToStart)
+end
+
 --- Finds the package a flight must join, or creates it (extracted from SpawnAndTask).
 -- opts.preferredKey : join exactly this package if it is still assembling
 -- opts.ignoreAge    : skip the "older than 2 minutes = new wave" rule (humans take longer to answer)
@@ -3289,11 +3296,8 @@ function AEM_JoinPackage(baseKey, targetCoord, startCoord, speed, opts)
     end
 
     if not pkg then
-        local bearingToStart = targetCoord:HeadingTo(startCoord)
-        local totalDist = startCoord:Get2DDistance(targetCoord)
-        local rvDist = math.max(20000, math.min(totalDist * 0.4, 60000))
         pkg = {
-            rvCoord = targetCoord:Translate(rvDist, bearingToStart),
+            rvCoord = AEM_ComputeRV(targetCoord, startCoord),
             groups = {},
             requiredTasks = {},
             state = "ASSEMBLY",
@@ -3650,14 +3654,21 @@ end
 --
 -- Values file (aem-commander-values.lua), all optional:
 --   MODULE_PLAYER_TASKING       = true
---   PLAYER_TASK_TIMEOUT         = 60     -- seconds the player has to answer the offer
+--   PLAYER_TASK_TIMEOUT         = 120     -- seconds the player has to answer the offer
 --   PLAYER_TASK_MAX_MINUTES     = 90     -- a taken task is released after this
 --   PLAYER_TASK_RV_WAIT_MINUTES = 20     -- max time a package waits for a human to reach the RV
 --   PLAYER_TASK_TASKS           = {"CAP","CAS","SEAD","STRIKE","ESCORT"}
 -- ======================================================================
 
 if MODULE_PLAYER_TASKING == nil then MODULE_PLAYER_TASKING = false end
-PLAYER_TASK_TIMEOUT         = PLAYER_TASK_TIMEOUT or 60
+
+PLAYER_TASK_TIMEOUT          = PLAYER_TASK_TIMEOUT or 120   -- seconds to answer an offer
+PLAYER_TASK_DETAILS_EXTRA    = PLAYER_TASK_DETAILS_EXTRA or 60  -- "See details" guarantees at least this much time left
+PLAYER_TASK_MAX_PENDING      = PLAYER_TASK_MAX_PENDING or 8     -- max offers shown per player group
+local PKG_ALT_FT, PKG_SPEED_KTS = 20000, 400
+
+local AEM_GroupOfferMenu = {}   -- gid -> { path = parent menu path, count = offers inside }
+
 PLAYER_TASK_MAX_MINUTES     = PLAYER_TASK_MAX_MINUTES or 90
 PLAYER_TASK_RV_WAIT_MINUTES = PLAYER_TASK_RV_WAIT_MINUTES or 20
 
@@ -3676,21 +3687,24 @@ local function offerSide(coalitionStr)
     return (string.upper(coalitionStr) == "RED") and coalition.side.RED or coalition.side.BLUE
 end
 
--- Players of the coalition that could fly this order (works in SP and MP)
-local function GetEligiblePlayers(staticCategory, coalitionStr)
-    local list = {}
+-- Eligible = any live player unit of the coalition whose group has no active task
+local function GetEligiblePlayers(coalitionStr)
+    local list, seen = {}, {}
     local players = coalition.getPlayers(offerSide(coalitionStr)) or {}
     for _, u in pairs(players) do
         local ok, entry = pcall(function()
             if not (u and u:isExist() and u:getLife() > 0) then return nil end
-            local grp = u:getGroup()
-            local desc = u:getDesc()
+            local grp, desc = u:getGroup(), u:getDesc()
             if not (grp and desc) then return nil end
-            local isHelo  = desc.category == Unit.Category.HELICOPTER
-            local isPlane = desc.category == Unit.Category.AIRPLANE
-            local fits = (staticCategory == "Helo" and isHelo) or (staticCategory == "Air" and isPlane)
-            if not fits or AEM_PlayerTasks[grp:getName()] then return nil end
-            return { unit = u, group = grp, gid = grp:getID(), gname = grp:getName(), category = isHelo and "Helo" or "Air" }
+            local gid, gname = grp:getID(), grp:getName()
+            if seen[gname] or AEM_PlayerTasks[gname] then return nil end
+            local gm = AEM_GroupOfferMenu[gid]
+            if gm and gm.count >= PLAYER_TASK_MAX_PENDING then return nil end
+            seen[gname] = true
+            local category = "Other"
+            if desc.category == Unit.Category.AIRPLANE then category = "Air"
+            elseif desc.category == Unit.Category.HELICOPTER then category = "Helo" end
+            return { unit = u, group = grp, gid = gid, gname = gname, category = category }
         end)
         if ok and entry then table.insert(list, entry) end
     end
@@ -3720,11 +3734,26 @@ local function BuildBriefing(action, coalitionStr, timeout)
     return table.concat(lines, "\n")
 end
 
-local function ClearOfferMenus(offer)
-    for gid, path in pairs(offer.menus) do
-        pcall(missionCommands.removeItemForGroup, gid, path)
+-- Removes one offer's submenu for one group; drops the parent menu when it becomes empty
+local function RemoveOfferMenu(offer, gid)
+    local path = offer.menus[gid]
+    if not path then return end
+    pcall(missionCommands.removeItemForGroup, gid, path)
+    offer.menus[gid] = nil
+    local gm = AEM_GroupOfferMenu[gid]
+    if gm then
+        gm.count = gm.count - 1
+        if gm.count <= 0 then
+            pcall(missionCommands.removeItemForGroup, gid, gm.path)
+            AEM_GroupOfferMenu[gid] = nil
+        end
     end
-    offer.menus = {}
+end
+
+local function ClearOfferMenus(offer)
+    local gids = {}
+    for gid in pairs(offer.menus) do table.insert(gids, gid) end
+    for _, gid in ipairs(gids) do RemoveOfferMenu(offer, gid) end
 end
 
 -- ---------- end of a taken task ----------
@@ -3813,6 +3842,120 @@ local function HasSiblingOffer(baseKey, except)
     return false
 end
 
+local TASK_HINTS = {
+    CAP       = "Patrol the area and engage hostile aircraft.",
+    ESCORT    = "Cover the package and engage threats to it.",
+    CAS       = "Attack enemy ground forces in the area.",
+    SEAD      = "Suppress or destroy the air defences covering the area.",
+    STRIKE    = "Strike the target. The goal completes when it is destroyed.",
+    INTERCEPT = "Intercept the reference contact."
+}
+
+local function BRAText(from, to)
+    if not (from and to) then return "" end
+    return string.format("%03d / %d NM", math.floor(from:HeadingTo(to) + 0.5) % 360,
+        math.floor(UTILS.MetersToNM(from:Get2DDistance(to)) + 0.5))
+end
+
+local function BuildSummary(offer)
+    local a = offer.action
+    local n = a.unit_count or #(a.unit_names or {})
+    return string.format(
+        "HQ TASKING #%d: %s -> %s (%d x %s)\nF10 > HQ tasking > #%d: ACCEPT / See details / REJECT.\nNo answer = AI flies it.",
+        offer.seq, a.task, a.target_name or "area", n, tostring(a.unit_type), offer.seq)
+end
+
+local function BuildDetails(offer, p)
+    local a = offer.action
+    local task = string.upper(a.task)
+    local t = a.target_area
+    local targetCoord = COORDINATE:NewFromLLDD(t.lat, t.long)
+    local ok, me = pcall(function() return COORDINATE:NewFromVec3(p.unit:getPoint()) end)
+    if not ok then me = nil end
+
+    local out = {}
+    local function add(s) table.insert(out, s) end
+    local function wp(name, coord, extra)
+        local line = name .. ": " .. coord:ToStringLLDDM()
+        local bra = BRAText(me, coord)
+        if bra ~= "" then line = line .. "  [from you " .. bra .. "]" end
+        add(line .. (extra and (" " .. extra) or ""))
+    end
+
+    local n = a.unit_count or #(a.unit_names or {})
+    add(string.format("DETAILS #%d: %s", offer.seq, task))
+    if TASK_HINTS[task] then add(TASK_HINTS[task]) end
+    add(string.format("Requested force: %d x %s%s", n, tostring(a.unit_type),
+        a.airbase and (" (reserves at " .. a.airbase .. ")") or ""))
+    if a.rationale and a.rationale ~= "" then add("Reason: " .. a.rationale) end
+
+    -- Target
+    add("")
+    add("TARGET: " .. (a.target_name or "area"))
+    local goal = a.target_name and AEM_Goals[a.target_name]
+    if goal then add(string.format("Objective: %s, radius %.1f km", tostring(goal.type), (goal.radius or 0) / 1000)) end
+    if a.reference_entity then add("Specific contact: " .. a.reference_entity) end
+    wp("Position", targetCoord)
+    local ref = coalition.getMainRefPoint(offerSide(offer.coalitionStr))
+    if ref then add("Bullseye: " .. BRAText(COORDINATE:NewFromVec3(ref), targetCoord)) end
+
+    -- Flight plan
+    add("")
+    add("SUGGESTED FLIGHT PLAN")
+    if a.cap and a.cap.heading and a.cap.leg_nm then
+        -- border CAP: racetrack centred on the station, same geometry the AI uses
+        local half = UTILS.NMToMeters(a.cap.leg_nm) / 2
+        local hdg = a.cap.heading % 360
+        wp("1. Racetrack start", targetCoord:Translate(half, (hdg + 180) % 360))
+        wp("2. Racetrack end", targetCoord:Translate(half, hdg))
+        add(string.format("Heading %03d, leg %d NM, altitude %s", math.floor(hdg), math.floor(a.cap.leg_nm),
+            a.cap.altitude_ft and (math.floor(a.cap.altitude_ft) .. " ft") or "your choice"))
+        if a.cap.zone then add(string.format("Engagement zone: %d-point polygon along the border; stay on the friendly side.", #a.cap.zone)) end
+        add("Independent task: no rendezvous package.")
+    elseif PACKAGE_TASKS[task] and p.category == "Air" then
+        local pkgKey = AEM_FindOpenPackage(offer.baseKey)
+        local companions = HasSiblingOffer(offer.baseKey, offer)
+        if pkgKey then
+            wp("1. Rendezvous (RV)", AEM_Packages[pkgKey].rvCoord, string.format("hold at %d ft", PKG_ALT_FT))
+            add("You would join an existing package:")
+            add(AEM_PackageStatusText(pkgKey))
+        elseif companions then
+            local rv = me and AEM_ComputeRV(targetCoord, me)
+            if rv then wp("1. Rendezvous (RV, provisional)", rv, string.format("hold at %d ft", PKG_ALT_FT)) end
+            add("A package will form with the other taskings for this target.")
+        end
+        if pkgKey or companions then
+            wp("2. Target", targetCoord, string.format("(push on the PUSH call, ~%d kts)", PKG_SPEED_KTS))
+            add(string.format("Package pushes when everybody is within %d km of the RV, or after %d min at most.",
+                math.floor(RV_RADIUS / 1000), PLAYER_TASK_RV_WAIT_MINUTES))
+        else
+            wp("1. Target", targetCoord)
+            add("No other flights for this target: no rendezvous, fly it independently.")
+        end
+    else
+        wp("1. Target", targetCoord)
+        add("No rendezvous package: fly the task independently.")
+    end
+
+    add("")
+    add(string.format("Answer within %ds: F10 > HQ tasking > #%d. Accepting marks the target on the F10 map; you can abort later.",
+        math.max(0, math.floor(offer.deadline - timer.getTime())), offer.seq))
+    return table.concat(out, "\n")
+end
+
+local function ShowOfferDetails(offer, p)
+    if offer.resolved then
+        trigger.action.outTextForGroup(p.gid, "HQ: that tasking is no longer available.", 8)
+        return
+    end
+    local now = timer.getTime()
+    if not offer.detailsExtended then
+        offer.detailsExtended = true
+        offer.deadline = math.max(offer.deadline, now + PLAYER_TASK_DETAILS_EXTRA)
+    end
+    trigger.action.outTextForGroup(p.gid, BuildDetails(offer, p), 45)
+end
+
 -- Only when the task is package material AND there is someone to rendezvous with:
 -- an assembling package of the same target, or a sibling order that is about to be flown by AI.
 local function JoinHumanToPackage(offer, rec, p, companions)
@@ -3824,12 +3967,12 @@ local function JoinHumanToPackage(offer, rec, p, companions)
     local t = a.target_area
     local targetCoord = COORDINATE:NewFromLLDD(t.lat, t.long)
     local startCoord = COORDINATE:NewFromVec3(p.unit:getPoint())
-    local speed = 400
+    local speed = PKG_SPEED_KTS
 
     local pkgKey, pkg = AEM_JoinPackage(offer.baseKey, targetCoord, startCoord, speed, { ignoreAge = true })
     local member = {
         human = true, unit = p.unit, gname = p.gname, gid = p.gid, rec = rec,
-        task = task, targetCoord = targetCoord, altitude = 20000, speed = speed
+        task = task, targetCoord = targetCoord, altitude = PKG_ALT_FT, speed = speed
     }
     table.insert(pkg.groups, member)
     pkg.requiredTasks[task] = true
@@ -3909,66 +4052,107 @@ local function AcceptOffer(offer, p)
     FlushEvents()
     WatchPlayerTask(rec)
 
-    -- One task per pilot: leave every other pending offer. If nobody is left, AI flies it now
-    -- (siblings of the same target join the package this pilot just joined or created).
+    local passed = 0
     for _, o in pairs(AEM_OpenOffers) do
         if not o.resolved and o.menus[p.gid] then
-            pcall(missionCommands.removeItemForGroup, p.gid, o.menus[p.gid])
-            o.menus[p.gid] = nil
+            RemoveOfferMenu(o, p.gid)
             o.groupIds[p.gid] = nil
             o.pending = o.pending - 1
+            passed = passed + 1
             if o.pending <= 0 then
                 if rec.pkgKey and o.baseKey == offer.baseKey then o.action.join_package = rec.pkgKey end
                 FallbackToAI(o, "declined")
             end
         end
     end
+    if passed > 0 then
+        trigger.action.outTextForGroup(p.gid, string.format("HQ: your other %d pending tasking(s) were passed on.", passed), 10)
+    end
+
 end
 
 local function RejectOffer(offer, p)
     if offer.resolved then return end
-    pcall(missionCommands.removeItemForGroup, p.gid, offer.menus[p.gid])
-    offer.menus[p.gid] = nil
+    RemoveOfferMenu(offer, p.gid)
     offer.groupIds[p.gid] = nil
     offer.pending = offer.pending - 1
     trigger.action.outTextForGroup(p.gid, "HQ: roger, rejected.", 8)
     if offer.pending <= 0 then FallbackToAI(offer, "rejected") end     -- everybody said no
 end
 
+local function ShowPendingSummary(gid)
+    local list = {}
+    for _, o in pairs(AEM_OpenOffers) do
+        if not o.resolved and o.menus[gid] then table.insert(list, o) end
+    end
+    if #list == 0 then trigger.action.outTextForGroup(gid, "HQ: no pending taskings.", 8) return end
+    table.sort(list, function(x, y) return x.seq < y.seq end)
+    local now = timer.getTime()
+    local lines = { "HQ: PENDING TASKINGS" }
+    for _, o in ipairs(list) do
+        table.insert(lines, string.format("#%d %s -> %s (%ds left)", o.seq, o.action.task,
+            o.action.target_name or "area", math.max(0, math.floor(o.deadline - now))))
+    end
+    table.insert(lines, "F10 > HQ tasking > #n for ACCEPT / See details / REJECT.")
+    trigger.action.outTextForGroup(gid, table.concat(lines, "\n"), 20)
+end
+
+local function GetGroupOfferRoot(p)
+    local gm = AEM_GroupOfferMenu[p.gid]
+    if not gm then
+        gm = { count = 0, path = missionCommands.addSubMenuForGroup(p.gid, "HQ tasking") }
+        AEM_GroupOfferMenu[p.gid] = gm
+        missionCommands.addCommandForGroup(p.gid, "Summary of all pending taskings", gm.path,
+            function() ShowPendingSummary(p.gid) end)
+    end
+    return gm
+end
+
+-- Fires at the deadline; "See details" may have pushed it back
+local function OfferExpiryTick(offer, now)
+    if offer.resolved then return nil end
+    if now >= offer.deadline then FallbackToAI(offer, "expired") return nil end
+    return offer.deadline
+end
+
 -- Returns true if the order was offered (the caller must NOT execute it now)
 function AEM_TryOfferToPlayer(action, coalitionStr, execute)
+    -- 1. The order itself: module on, task offerable, order well formed and its reserves still there
     if not MODULE_PLAYER_TASKING then return false end
     if not PLAYER_TASK_SET[string.upper(action.task or "")] then return false end
     if not (action.target_area and action.unit_names and action.unit_names[1]) then return false end
-
     local firstStatic = STATIC:FindByName(action.unit_names[1], false)
     if not (firstStatic and firstStatic:IsAlive()) then return false end
 
-    local players = GetEligiblePlayers(GetCategoryFromDCSStatic(firstStatic), coalitionStr)
+    -- 2. The players: any live player without an active task
+    local players = GetEligiblePlayers(coalitionStr)
     if #players == 0 then return false end
 
     AEM_OfferSeq = AEM_OfferSeq + 1
     local offer = {
-        id = "OFFER_" .. AEM_OfferSeq, action = action, coalitionStr = coalitionStr, execute = execute,
+        id = "OFFER_" .. AEM_OfferSeq, seq = AEM_OfferSeq,
+        action = action, coalitionStr = coalitionStr, execute = execute,
         baseKey = AEM_PackageBaseKey(action),
-        resolved = false, menus = {}, groupIds = {}, pending = #players
+        resolved = false, menus = {}, groupIds = {}, pending = #players,
+        deadline = timer.getTime() + PLAYER_TASK_TIMEOUT, detailsExtended = false
     }
     AEM_OpenOffers[offer.id] = offer
 
-    local text = BuildBriefing(action, coalitionStr, PLAYER_TASK_TIMEOUT)
-    local title = string.format("HQ tasking: %s -> %s", action.task, action.target_name or "area")
-
+    local label = string.format("#%d %s -> %s", offer.seq, action.task, action.target_name or "area")
+    local summary = BuildSummary(offer)
     for _, p in ipairs(players) do
-        local root = missionCommands.addSubMenuForGroup(p.gid, title)
+        local gm = GetGroupOfferRoot(p)
+        local root = missionCommands.addSubMenuForGroup(p.gid, label, gm.path)
+        gm.count = gm.count + 1
         missionCommands.addCommandForGroup(p.gid, "ACCEPT task", root, function() AcceptOffer(offer, p) end)
+        missionCommands.addCommandForGroup(p.gid, "See details", root, function() ShowOfferDetails(offer, p) end)
         missionCommands.addCommandForGroup(p.gid, "REJECT (AI will fly it)", root, function() RejectOffer(offer, p) end)
         offer.menus[p.gid] = root
         offer.groupIds[p.gid] = true
-        trigger.action.outTextForGroup(p.gid, text, 30)
+        trigger.action.outTextForGroup(p.gid, summary, 20)
     end
 
-    timer.scheduleFunction(function() FallbackToAI(offer, "expired") return nil end,
-        nil, timer.getTime() + PLAYER_TASK_TIMEOUT)
+    timer.scheduleFunction(OfferExpiryTick, offer, offer.deadline)
 
     local side = string.lower(coalitionStr)
     PushEvent(side, { type = "player_task", coalition = side, state = "offered", orderId = offer.id,

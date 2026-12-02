@@ -455,26 +455,6 @@ function routeDCSMessage(msg) {
                 }
             }
 
-            // 5. Player
-            if (event.type === 'player_task') {
-                const names = event.unitNames || [];
-                const log = (m, t = 'info') => mainWindow && mainWindow.webContents.send('log-message', m, t);
-                if (event.state === 'accepted') {
-                    names.forEach(n => forces.restoreAvailableUnit(n));
-                    goalManager.bindGroup(names, event.groupName);   // the assignment now belongs to the player
-                    ai(`${event.groupName} took the ${event.task} task for ${event.targetName || 'the area'}.`);
-                    log(`${event.playerName || event.groupName} accepted ${event.task}`, 'success');
-                } else if (event.state === 'ended') {
-                    if (event.replaced) goalManager.unbindGroup(event.groupName);
-                    else goalManager.releaseGroup(event.groupName, { lost: 'lost', landed: 'landed' }[event.result] || 'failed');
-                    const bad = !event.replaced && ['lost', 'aborted', 'package_aborted', 'timeout'].includes(event.result);
-                    ai(`Player task ${event.task} (${event.groupName}) ended: ${event.result}` +
-                    `${bad ? ' - task FAILED, assess if a re-tasking is necessary' : ''}.`);
-                } else {
-                    log(`Player tasking ${event.state}: ${event.task} ${event.targetName || ''}`);
-                }
-            }
-
         });
 		
         // Update state and notify renderer if any changes occurred
@@ -583,6 +563,24 @@ function routeDCSMessage(msg) {
                             goalManager.completeByOrder(event.goalName || event.targetName, { by: `${event.task} by ${event.groupName}` });
                         } else {
                             ai(`The ${event.task} mission by ${event.groupName} against ${event.targetName} FAILED. Assess if a re-strike is necessary.`);
+                        }
+                        break;
+                    case 'player_task':
+                        const names = event.unitNames || [];
+                        const log = (m, t = 'info') => mainWindow && mainWindow.webContents.send('log-message', m, t);
+                        if (event.state === 'accepted') {
+                            names.forEach(n => forces.restoreAvailableUnit(n));
+                            goalManager.bindGroup(names, event.groupName);   // the assignment now belongs to the player
+                            ai(`${event.groupName} took the ${event.task} task for ${event.targetName || 'the area'}.`);
+                            log(`${event.playerName || event.groupName} accepted ${event.task}`, 'success');
+                        } else if (event.state === 'ended') {
+                            if (event.replaced) goalManager.unbindGroup(event.groupName);
+                            else goalManager.releaseGroup(event.groupName, { lost: 'lost', landed: 'landed' }[event.result] || 'failed');
+                            const bad = !event.replaced && ['lost', 'aborted', 'package_aborted', 'timeout'].includes(event.result);
+                            ai(`Player task ${event.task} (${event.groupName}) ended: ${event.result}` +
+                            `${bad ? ' - task FAILED, assess if a re-tasking is necessary' : ''}.`);
+                        } else {
+                            log(`Player tasking ${event.state}: ${event.task} ${event.targetName || ''}`);
                         }
                         break;
                 }
@@ -1086,10 +1084,10 @@ PERSISTENCE_KEYWORD = "${settings.modulePersist ? settings.persistKeyword : 'DO_
 
 -- Player tasking
 MODULE_PLAYER_TASKING = ${settings.modulePlayerTasking ? 'true' : 'false'}
-PLAYER_TASK_TIMEOUT = 60
-PLAYER_TASK_MAX_MINUTES = 90
-PLAYER_TASK_RV_WAIT_MINUTES = 20
-PLAYER_TASK_TASKS = {"CAP","CAS","SEAD","STRIKE","ESCORT", "CSAR"}
+PLAYER_TASK_TIMEOUT = ${Math.max(1, settings.playerTaskTimeout || 60)}
+PLAYER_TASK_MAX_MINUTES = ${Math.max(1, settings.playerTaskMaxMinutes || 90)}
+PLAYER_TASK_RV_WAIT_MINUTES = ${Math.max(1, settings.playerTaskRvWait || 20)}
+PLAYER_TASK_TASKS = ${toLuaArray(settings.playerTaskTasks && settings.playerTaskTasks.length ? settings.playerTaskTasks : ['CAP','CAS','SEAD','STRIKE','ESCORT','CSAR'])}
 `;
 
     filesToInject.push({ name: "aem-commander-values.lua", content: dynamicValuesContent });
@@ -1229,6 +1227,12 @@ ipcMain.handle('extract-miz-settings', async () => {
             bfmAdversary: getStr('BFM_ADVERSARY_TEMPLATE'),
             bfmFuel: getNum('BFM_MAX_FUEL_LBS'),
             bfmDeck: getNum('BFM_HARD_DECK_FT'),
+
+            modulePlayerTasking: getBool('MODULE_PLAYER_TASKING'),
+            playerTaskTimeout: getNum('PLAYER_TASK_TIMEOUT'),
+            playerTaskMaxMinutes: getNum('PLAYER_TASK_MAX_MINUTES'),
+            playerTaskRvWait: getNum('PLAYER_TASK_RV_WAIT_MINUTES'),
+            playerTaskTasks: getArr('PLAYER_TASK_TASKS'),
 
             modulePersist: getStr('PERSISTENCE_KEYWORD') !== 'DO_NOT_PERSIST_ANYTHING',
             persistKeyword: getStr('PERSISTENCE_KEYWORD'),

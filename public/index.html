@@ -301,6 +301,10 @@
                         <span><i class="fa-solid fa-book-open"></i> Kneeboard</span>
                         <label class="switch" onclick="event.stopPropagation()"><input type="checkbox" id="toggleKneeboard" checked><span class="slider"></span></label>
                     </div>
+                    <div class="nav-item" data-target="paneTasking">
+                        <span><i class="fa-solid fa-clipboard-list"></i> Player Tasks</span>
+                        <label class="switch" onclick="event.stopPropagation()"><input type="checkbox" id="toggleTasking" checked><span class="slider"></span></label>
+                    </div>
                 </div>
 
                 <!-- CONTENT AREA -->
@@ -752,6 +756,42 @@
                         </div>
                     </div>
 
+                    <!-- PLAYER TASKS -->
+                    <div id="paneTasking" class="module-pane">
+                        <h2>Player Tasks Module</h2>
+                        <p style="font-size: 0.9em; color: var(--text-muted); margin-bottom: 20px;">Lets human players accept tasks from the AI Commander's goals. Accepted tasks are bound to the player's flight and reported back to the commander when they end. Works best with the AI Commander module enabled.</p>
+
+                        <div id="contentTasking" class="module-content-inner">
+                            <div class="config-grid">
+                                <div class="config-column">
+                                    <div>
+                                        <label for="injPtTimeout">Task offer timeout (seconds):</label>
+                                        <input type="number" id="injPtTimeout" class="input-field" value="120" min="15">
+                                    </div>
+                                    <div>
+                                        <label for="injPtMaxMinutes">Max task duration (minutes):</label>
+                                        <input type="number" id="injPtMaxMinutes" class="input-field" value="90" min="1">
+                                    </div>
+                                    <div>
+                                        <label for="injPtRvWait">Rendezvous wait (minutes):</label>
+                                        <input type="number" id="injPtRvWait" class="input-field" value="20" min="1">
+                                    </div>
+                                </div>
+                                <div class="config-column">
+                                    <label>Available tasks:</label>
+                                    <div id="ptTasksContainer" class="input-field" style="display: flex; flex-direction: column; gap: 6px; background: var(--bg-body);">
+                                        <label style="font-weight: normal; cursor: pointer; display: flex; align-items: center; gap: 8px;"><input type="checkbox" class="pt-task-checkbox" value="CAP" checked style="accent-color: var(--accent-blue); width: 16px; height: 16px;"> CAP</label>
+                                        <label style="font-weight: normal; cursor: pointer; display: flex; align-items: center; gap: 8px;"><input type="checkbox" class="pt-task-checkbox" value="CAS" checked style="accent-color: var(--accent-blue); width: 16px; height: 16px;"> CAS</label>
+                                        <label style="font-weight: normal; cursor: pointer; display: flex; align-items: center; gap: 8px;"><input type="checkbox" class="pt-task-checkbox" value="SEAD" checked style="accent-color: var(--accent-blue); width: 16px; height: 16px;"> SEAD</label>
+                                        <label style="font-weight: normal; cursor: pointer; display: flex; align-items: center; gap: 8px;"><input type="checkbox" class="pt-task-checkbox" value="STRIKE" checked style="accent-color: var(--accent-blue); width: 16px; height: 16px;"> STRIKE</label>
+                                        <label style="font-weight: normal; cursor: pointer; display: flex; align-items: center; gap: 8px;"><input type="checkbox" class="pt-task-checkbox" value="ESCORT" checked style="accent-color: var(--accent-blue); width: 16px; height: 16px;"> ESCORT</label>
+                                        <label style="font-weight: normal; cursor: pointer; display: flex; align-items: center; gap: 8px;"><input type="checkbox" class="pt-task-checkbox" value="CSAR" checked style="accent-color: var(--accent-blue); width: 16px; height: 16px;"> CSAR</label>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
                     <!-- Map -->
                     <div id="paneMap" class="module-pane">
                         <h2>Mission Map</h2>
@@ -1089,6 +1129,19 @@
                     setVal('injBfmAdversary', s.bfmAdversary);
                     setVal('injBfmFuel', s.bfmFuel);
                     setVal('injBfmDeck', s.bfmDeck);
+                }
+
+                // Populate Player Tasks
+                setCheck('toggleTasking', s.modulePlayerTasking === true);
+                if (s.modulePlayerTasking) {
+                    setVal('injPtTimeout', s.playerTaskTimeout);
+                    setVal('injPtMaxMinutes', s.playerTaskMaxMinutes);
+                    setVal('injPtRvWait', s.playerTaskRvWait);
+                    if (Array.isArray(s.playerTaskTasks) && s.playerTaskTasks.length > 0) {
+                        document.querySelectorAll('.pt-task-checkbox').forEach(cb => {
+                            cb.checked = s.playerTaskTasks.includes(cb.value);
+                        });
+                    }
                 }
 
                 // Advance to Step 2
@@ -1489,6 +1542,7 @@
         setupModuleToggle('toggleQra', 'contentQra');
         setupModuleToggle('toggleBfm', 'contentBfm');
         setupModuleToggle('toggleKneeboard', 'contentKneeboard');
+        setupModuleToggle('toggleTasking', 'contentTasking');
 		
 		// Persistence
 		const btnLoadPersistence = document.getElementById('btnLoadPersistence');
@@ -2459,7 +2513,13 @@
                 modulePersist: document.getElementById('togglePersistence').checked,
                 persistKeyword: document.getElementById('injPersistKeyword').value,
 
-                injectStaticTemplates: document.getElementById('chkInjectStaticTpl').checked
+                injectStaticTemplates: document.getElementById('chkInjectStaticTpl').checked,
+
+                modulePlayerTasking: document.getElementById('toggleTasking').checked,
+                playerTaskTimeout: parseInt(document.getElementById('injPtTimeout').value) || 60,
+                playerTaskMaxMinutes: parseInt(document.getElementById('injPtMaxMinutes').value) || 90,
+                playerTaskRvWait: parseInt(document.getElementById('injPtRvWait').value) || 20,
+                playerTaskTasks: Array.from(document.querySelectorAll('.pt-task-checkbox:checked')).map(cb => cb.value),
             };
 
             const loadingOverlay = document.getElementById('loadingOverlay');
