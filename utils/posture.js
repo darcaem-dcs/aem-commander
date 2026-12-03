@@ -23,6 +23,7 @@ const PRIMARY_TASKS = {
     strike: ['STRIKE'],
     bm_depot: ['STRIKE', 'BALLISTIC'],
     conquer: ['ASSAULT', 'TRANSPORT_TROOPS'],
+    border_crossing: ['ASSAULT', 'TRANSPORT_TROOPS'],
     deploy_infantry: ['TRANSPORT_TROOPS'],
     resupply: ['TRANSPORT_LOGISTICS'],
     csar: ['CSAR'],

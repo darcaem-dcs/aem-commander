@@ -3181,6 +3181,11 @@
                 g.type === 'bm_depot'
                     ? field('Missiles in the depot (bm_count)', input('number', g.props.bm_count ?? 0, ev => mmSetProp(g, 'bm_count', Math.max(0, parseInt(ev.target.value, 10) || 0)), { min: '0' }))
                     : '',
+                g.type === 'border_crossing'
+                    ? check('Objective: must be held to complete it (otherwise it is just a waypoint)',
+                        g.props.objective === true || g.props.objective === 'true',
+                        ev => mmSetProp(g, 'objective', ev.target.checked))
+                    : '',
                 g.custom
                     ? field('Radius (m)', input('number', g.radius, ev => {
                         const v = parseFloat(ev.target.value);

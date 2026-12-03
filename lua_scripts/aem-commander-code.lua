@@ -960,7 +960,7 @@ end
 local function evaluateGoal(g, now)
     -- A conquered zone is watched to detect that it was lost again
     if g.completed then
-        if g.type ~= "conquer" then return end
+        if g.type ~= "conquer" and g.type ~= "border_crossing" then return end
         local enemies = countGoalGround(g)
         if enemies > 0 then
             g.loseSince = g.loseSince or now
@@ -978,7 +978,7 @@ local function evaluateGoal(g, now)
     local progress, done = 0, false
     if g.type == "strike" or g.type == "bm_depot" then
         progress, done = evalGoalDestroy(g)
-    elseif g.type == "conquer" then
+    elseif g.type == "conquer" or g.type == "border_crossing" then
         local enemies, friends = countGoalGround(g)
         if (not g.locked) and enemies == 0 and friends > 0 then
             g.holdSince = g.holdSince or now

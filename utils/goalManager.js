@@ -23,7 +23,8 @@ const S = Object.freeze({
 });
 const ACTIVE = new Set([S.LOCKED, S.AVAILABLE, S.IN_PROGRESS]);
 const NON_OBJECTIVE_TYPES = new Set(['border_crossing']);   // waypoints/resources: never "completed"
-const MONITORED_TYPES = new Set(['strike', 'bm_depot', 'conquer', 'deploy_infantry', 'resupply']);   // evaluated by the Lua GoalMonitor
+const MONITORED_TYPES = new Set(['strike', 'bm_depot', 'conquer', 'deploy_infantry', 'resupply', 'border_crossing']);   // border_crossing only when objective=true (the !g.objective check in monitorConfig skips plain waypoints)
+const HOLD_TYPES = new Set(['conquer', 'border_crossing']);   // completed by holding the zone, and watched afterwards to detect losing it
 const DEFAULT_RADIUS = 3000;
 const ORPHAN_ASSIGNMENT_MS = 10 * 60 * 1000;                // an order whose flight never showed up
 
@@ -263,7 +264,7 @@ class GoalManager {
             const p = g.props || {};
             if (String(p.completion || '').toLowerCase() === 'order') continue;      // legacy: completed by the order outcome
             const completed = g.state === S.COMPLETED;
-            if (completed && g.type !== 'conquer') continue;                          // completed conquer goals are watched to detect losing the zone
+            if (completed && !HOLD_TYPES.has(g.type)) continue; 
             out.push({
                 id: g.name, side: g.side, type: g.type, lat: g.lat, lon: g.lon, radius: g.radius,
                 locked: g.locked, completed,
