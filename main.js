@@ -97,18 +97,8 @@ function startPlanLoop() {
     planIntervalId = setInterval(() => {
         if (!dcsSocket) return;
         logistics.tick(Date.now());
-        ['red', 'blue'].forEach(side => {
-            if (!state[side].forces) return;
-            try {
-                runDueOrders(side, {
-                    plan, goals: goalManager, state, persistence, logger, now: Date.now(),
-                    ui: (m, t) => { if (mainWindow) mainWindow.webContents.send('log-message', m, t); },
-                    sendOrdersToDCS, sendMessageToDCS, triggerMapUpdate
-                });
-            } catch (err) {
-                logger.error(`[plan] Order execution error (${side}):`, err);
-            }
-        });
+        ['red', 'blue'].forEach(s => { if (state[s].forces) logistics.sync(s, state[s].forces); });
+        logisticsBoard.update(Date.now());
     }, 5000);
 }
 
@@ -142,6 +132,13 @@ const logistics = new LogisticsManager({
     aiLog: (side, text) => { if (state[side]) state[side].aiLogs.push(text); },
     save: ledger => { if (persistence.currentFile && state.persistState) persistence.setLogistics(ledger); }
 });
+
+const LogisticsBoard = require('./utils/logisticsBoard.js');
+const logisticsBoard = new LogisticsBoard({
+    logistics,
+    send: (side, missions) => sendOrdersToDCS(side.toUpperCase(), [{ action_type: 'logistics_board', side, missions }]),
+    ui: (m, t) => { logger.info(`[logistics] ${m}`); if (mainWindow) mainWindow.webContents.send('log-message', m, t); }
+}, { sides: ['red', 'blue'] });   // singleplayer: put only your coalition here, e.g. ['blue']
 
 function startServer() {
     // Prevent trying to start multiple servers on the same port
@@ -211,6 +208,7 @@ function startServer() {
             plan.reset();
             goalManager.reset();
             logistics.reset();
+            logisticsBoard.reset();
             activeDeployments = {};
             
             if (mainWindow) {
@@ -242,6 +240,7 @@ function startServer() {
             plan.reset();
             goalManager.reset();
             logistics.reset();
+            logisticsBoard.reset();
             activeDeployments = {};
             
             if (mainWindow) {
@@ -319,6 +318,7 @@ function routeDCSMessage(msg) {
         plan.reset();
         goalManager.reset();
         logistics.reset();
+        logisticsBoard.reset();
         const planPath = getPlanPath(incomingMission);
         const planRes = plan.load(planPath);
         const planUi = (m, t) => { logger.info(`[plan] ${m}`); if (mainWindow) mainWindow.webContents.send('log-message', m, t); };
@@ -563,9 +563,16 @@ function routeDCSMessage(msg) {
                         }
                         goalManager.releaseGroup(event.groupName, 'landed');
                         break;
-                    case 'logistics_delivered':   // from the Lua delivery watcher
-                        logistics.deliver(coal, event.airbase);
+                    case 'logistics_delivered':
+                        if (event.missionId) {
+                            logisticsBoard.onDelivered(coal, event);          // the pilot, through the F10 board
+                        } else if (logistics.deliver(coal, event.airbase)) {   // AI transport (Lua watcher)
+                            logisticsBoard.supersede(coal, event.airbase);
+                        }
                         break;
+                    case 'logistics_accepted': logisticsBoard.onAccepted(coal, event); break;
+                    case 'logistics_loaded':   logisticsBoard.onLoaded(coal, event); break;
+                    case 'logistics_ended':    logisticsBoard.onEnded(coal, event); break;
                     case 'player_sortie':         // a human took off from an airbase
                         logistics.chargePlayerSortie(coal, event.airbase);
                         break;
@@ -634,7 +641,8 @@ function triggerMapUpdate() {
                 border: state.red.territory ? state.red.territory.border : null
             },
             goals: goalManager.snapshot('red'),
-            logistics: logistics.snapshot('red')
+            logistics: logistics.snapshot('red'),
+            logisticsMissions: logisticsBoard.snapshot('red')
         },
         blue: {
             forces: {
@@ -653,6 +661,7 @@ function triggerMapUpdate() {
             },
             goals: goalManager.snapshot('blue'),
             logistics: logistics.snapshot('blue'),
+            logisticsMissions: logisticsBoard.snapshot('blue')
         }
     };
 

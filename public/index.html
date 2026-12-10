@@ -1933,17 +1933,30 @@
             const box = document.getElementById('logisticsList');
             if (!box) return;
             box.replaceChildren();
-            const list = (sideData && sideData.logistics) || [];
-            if (!list.length) { box.append(mmEl('div', { class: 'empty-list', textContent: 'No supply data yet' })); return; }
-            [...list].sort((a, b) => a.pct - b.pct).forEach(n => {
-                const color = n.level === 'critical' ? '#dc3545' : n.level === 'low' ? '#ffc107' : '#198754';
-                box.append(mmEl('div', { class: 'debug-item' },
-                    mmEl('div', { style: 'flex: 1; min-width: 0;' },
-                        mmEl('span', { class: 'unit-name', textContent: n.name }),
-                        mmEl('span', { class: 'unit-meta', textContent: n.pending ? 'resupply on the way' : n.level }),
-                        mmEl('div', { class: 'goal-bar' }, mmEl('div', { style: `width: ${n.pct}%; background: ${color};` }))),
-                    mmEl('span', { class: 'unit-qty', style: `color: ${color};`, textContent: n.pct + '%' })));
-            });
+            const bases = (sideData && sideData.logistics) || [];
+            const missions = (sideData && sideData.logisticsMissions) || [];
+            if (!bases.length && !missions.length) { box.append(mmEl('div', { class: 'empty-list', textContent: 'No supply data yet' })); return; }
+
+            if (missions.length) {
+                box.append(mmEl('div', { class: 'task-header', textContent: `Missions (${missions.length})` }));
+                missions.forEach(m => box.append(mmEl('div', { class: 'debug-item' },
+                    mmEl('div', {},
+                        mmEl('span', { class: 'unit-name', textContent: `${m.origin} \u2192 ${m.dest}` }),
+                        mmEl('span', { class: 'unit-meta', textContent: `${m.state.toLowerCase()} \u00b7 +${m.amountPct}% \u00b7 ${m.minutesLeft} min left` + (m.player ? ` \u00b7 ${m.player}` : '') })))));
+            }
+
+            if (bases.length) {
+                box.append(mmEl('div', { class: 'task-header', textContent: 'Bases' }));
+                [...bases].sort((a, b) => a.pct - b.pct).forEach(n => {
+                    const color = n.level === 'critical' ? '#dc3545' : n.level === 'low' ? '#ffc107' : '#198754';
+                    box.append(mmEl('div', { class: 'debug-item' },
+                        mmEl('div', { style: 'flex: 1; min-width: 0;' },
+                            mmEl('span', { class: 'unit-name', textContent: n.name }),
+                            mmEl('span', { class: 'unit-meta', textContent: n.pending ? 'resupply on the way' : n.level }),
+                            mmEl('div', { class: 'goal-bar' }, mmEl('div', { style: `width: ${n.pct}%; background: ${color};` }))),
+                        mmEl('span', { class: 'unit-qty', style: `color: ${color};`, textContent: n.pct + '%' })));
+                });
+            }
         }
 
         // Function to map beacon types to FontAwesome icons

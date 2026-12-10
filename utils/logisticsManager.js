@@ -30,7 +30,7 @@ const DEFAULTS = {
     playerSortieCostPct: 1.5,
     deliveryPct: 40,              // % of capacity restored by one delivery
     pendingMs: 25 * 60000,        // a resupply order is assumed "on its way" for this long
-    graceMs: 0,                   // a base must be low for this long before it is requested (room for a player-first board)
+    graceMs: 8 * 60000,           // a base must be low for this long before the commander sends an AI transport (the player gets the first chance on the board)
     saveEveryMs: 60000
 };
 
@@ -178,7 +178,8 @@ class LogisticsManager {
             if (s < floor) s = Math.min(floor, s + regen);
             n.stock = clamp(s, 0, n.capacity);
             this._refreshLevel(n, now);
-            if (n.pending && now - n.pending.at > c.pendingMs) n.pending = null;
+            // a pending AI resupply expires; one tied to a board mission lives as long as the mission
+            if (n.pending && !n.pending.mission && now - n.pending.at > c.pendingMs) n.pending = null;
         });
         this.dirty = true;
         this._maybeSave(now);
@@ -254,6 +255,17 @@ class LogisticsManager {
         return true;
     }
 
+    /** Marks a base as "resupply on its way" for a player mission (lives until the mission ends). */
+    setPending(side, airbase, info) {
+        const n = this.nodes.get(key(side, airbase));
+        if (n) n.pending = { ...info };
+    }
+
+    clearPendingMission(side, airbase, missionId) {
+        const n = this.nodes.get(key(side, airbase));
+        if (n && n.pending && n.pending.mission === missionId) n.pending = null;
+    }
+
     /** A resupply flight was lost: free the base so the commander can try again. */
     clearPending(side, airbase) {
         const n = this.nodes.get(key(side, airbase));
@@ -263,6 +275,11 @@ class LogisticsManager {
     // ---- queries ----------------------------------------------------------
 
     node(side, name) { return this.nodes.get(key(side, name)) || null; }
+
+    /** Live node objects of a side (read only for callers). */
+    list(side) { return [...this.nodes.values()].filter(n => n.side === side); }
+
+    pctOf(n) { return this._pct(n); }
 
     /** Bases of a side that need a resupply and have none on its way, most urgent first. */
     requests(side, now = Date.now()) {
