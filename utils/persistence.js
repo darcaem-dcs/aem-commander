@@ -18,7 +18,8 @@ class PersistenceManager {
             },
             completed_goals: [],
             executed_orders: [],
-            goal_states: {}
+            goal_states: {},
+            logistics: {}
         };
     }
 
@@ -49,8 +50,13 @@ class PersistenceManager {
                     this.state.executed_orders = [];
                 }
 
-                if (!this.state.goal_states || typeof this.state.goal_states !== 'object') 
+                if (!this.state.goal_states || typeof this.state.goal_states !== 'object') {
                     this.state.goal_states = {};
+                }
+
+                if (!this.state.logistics || typeof this.state.logistics !== 'object') {
+                    this.state.logistics = {};
+                }
                 
                 this.currentFile = filePath;
                 return true;
@@ -164,6 +170,10 @@ class PersistenceManager {
         this.state.executed_orders = [...list];
         this.saveState();
     }
+
+    /** Supply ledger { red: { airbase: stock }, blue: { ... } } */
+    getLogistics() { return this.state.logistics || {}; }
+    setLogistics(ledger) { this.state.logistics = ledger; this.saveState(); }
 }
 
 module.exports = PersistenceManager;

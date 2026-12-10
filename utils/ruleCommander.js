@@ -71,7 +71,8 @@ class RuleCommander {
         const push = (task, us, tgt) => {
             commit(us);
             actions.push({ action_type: 'new', task, unit_names: us.map(u => u.name),
-                target_area: { lat: tgt.lat, long: tgt.lon }, target_name: tgt.name, reference_entity: tgt.ref, rationale: tgt.why, cap: tgt.cap });
+                target_area: { lat: tgt.lat, long: tgt.lon }, target_name: tgt.name, reference_entity: tgt.ref, rationale: tgt.why, cap: tgt.cap,
+                supply_for: tgt.supplyFor });
         };
         const near = (g, classes, km) => (forces.enemyGroups || [])
             .filter(e => classes.has(e.threat) && dist(e.lat, e.lon, g.lat, g.lon) <= km);
@@ -98,6 +99,16 @@ class RuleCommander {
 
         // 2. Border CAPs (replaces the old single HOME_DEFENSE CAP)
         this._borderCaps(ctx, { now, dist, slots, pick, push, actions, notes, spare }); 
+
+        // 2b. Resupply: the most urgent low base gets a transport (one per cycle, never ahead of defence)
+        if (ctx.logistics && slots() > 0) {
+            const req = ctx.logistics.requests(now)[0];
+            if (req) {
+                const us = pick('TRANSPORT_LOGISTICS', req.lat, req.lon, 1);
+                if (us) push('TRANSPORT_LOGISTICS', us, { name: undefined, lat: req.lat, lon: req.lon, supplyFor: req.name, why: `Resupply ${req.name} (${req.level}, ${req.pct}%)` });
+                else notes.push(`no TRANSPORT_LOGISTICS asset for ${req.name}`);
+            }
+        }
 
         // 3. Goals by priority (locked, completed and posture-forbidden goals are already filtered out)
         const goals = actionableGoals(targets, posture, 6);

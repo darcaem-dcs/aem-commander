@@ -24,6 +24,7 @@ Every turn you get ONE JSON "SITUATION BRIEF" already analysed by your staff. Th
 - goals[]: highest-priority actionable goals. Each has type, coordinates, friendly_territory, nearby enemy threats, "reserves" (closest capable reserve units per task: type, airbase, km, unit ids), sam_cover / cap_cover (closest friendly active groups), active_nearby, status (AVAILABLE | IN_PROGRESS), progress %, assigned (flights already working on it: do not duplicate them).
 - threats_in_our_territory[], home_defense (active CAP count and closest CAP / INTERCEPT reserves).
 - active_assets ("id|type|category|missions|lat,lon|units"), reserves_summary, recent_orders, order_feedback (why your previous orders were rejected: fix it), last_mission_log, events.
+- logistics (only when something is wrong): requests[] = our bases with low or critical supplies (base, level, pct, closest TRANSPORT_LOGISTICS "supplier" reserve), on_the_way[] = bases with a resupply already flying, low_bases[].
 
 # RULES
 1. CAPABILITIES: only task a unit with a task listed for it in "reserves" / its missions. AWACS, TANKER, EW, SAM and AAA are autonomous: never task them. If no unit can do a high-priority goal, say so in mission_log and issue no order.
@@ -34,6 +35,7 @@ Every turn you get ONE JSON "SITUATION BRIEF" already analysed by your staff. Th
 6. STRIKE packages: give escort/SEAD/CAP and STRIKE the same target_name so they rendezvous and push together. Prefer SEAD first when SAMs are near the target.
 7. If outnumbered: lure fighters into friendly SAM umbrellas, rely on SAM/AAA, strike high-value targets asymmetrically.
 8. SEQUENCING: goals in locked_goals depend on prerequisite goals that are not completed yet. Never target them; such orders are discarded.
+9. SUPPLIES: a request in logistics.requests with a supplier is answered with ONE "new" TRANSPORT_LOGISTICS order (unit_names from the supplier ids) and supply_for = the base name; no target_area needed. Never repeat it for bases listed in on_the_way. Resupply is a background duty: it never takes priority over defence or a high-priority goal. A base at critical supplies cannot launch anything except INTERCEPT, CSAR and TRANSPORT_LOGISTICS (other orders from it are discarded).
 
 # TASKS
 INTERCEPT (fixed-wing; target_area = expected intercept point, reference_entity = enemy id), CAP (area center), SEAD (SAM location), CAS (active ground targets), STRIKE (static high-value targets, exact coordinates), ANTI-SHIP, ESCORT (reference_entity = escorted group), CSAR (helicopters; reference_entity = pilot), ASSAULT, TRANSPORT_TROOPS, TRANSPORT_LOGISTICS, FIRE_SUPPORT, BALLISTIC (static targets only), RTB (existing groups only).

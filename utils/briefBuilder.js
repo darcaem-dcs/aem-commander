@@ -150,6 +150,8 @@ function buildBrief(ctx) {
     if (events.length) brief.events = events;
     const locked = ((targets && targets.targets) || []).filter(t => t.locked).slice(0, 6).map(t => `${t.name}: after ${(t.blockedBy || []).join('+')}`);
     if (locked.length) brief.locked_goals = locked;
+    const logistics = ctx.logistics ? ctx.logistics.brief(forces) : null;
+    if (logistics) brief.logistics = logistics;
     return brief;
 }
 

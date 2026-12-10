@@ -40,7 +40,8 @@ function validateActions(actions, ctx) {
             target_name: clean(raw.target_name),
             route_via: clean(raw.route_via),
             reference_entity: clean(raw.reference_entity),
-            rationale: clean(raw.rationale)
+            rationale: clean(raw.rationale),
+            supply_for: clean(raw.supply_for)
         };
         const label = `${a.action_type || '?'} ${a.task || '?'} ${a.group_name || a.unit_names.join(',') || ''}`.trim();
         const reject = why => rejected.push(`${label}: ${why}`);
@@ -56,10 +57,19 @@ function validateActions(actions, ctx) {
         if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
             if (named) { lat = named.lat; lon = named.lon; }
         }
+
+        // Resupply orders: the target is the base itself
+        let supplyNode = null;
+        if (a.supply_for) {
+            supplyNode = (a.task === 'TRANSPORT_LOGISTICS' && ctx.logistics) ? ctx.logistics.node(a.supply_for) : null;
+            if (!supplyNode) { reject(`supply_for "${a.supply_for}" is not one of our bases (or the task is not TRANSPORT_LOGISTICS)`); continue; }
+            if (!Number.isFinite(lat) || !Number.isFinite(lon)) { lat = supplyNode.lat; lon = supplyNode.lon; }
+        }
+
         const hasTarget = Number.isFinite(lat) && Number.isFinite(lon);
         if (a.task !== 'RTB' && !hasTarget) { reject('missing target_area'); continue; }
         // A coordinates-only order cannot dodge the lock / posture rules: resolve the goal by proximity
-        const goal = named || (hasTarget && targets && targets.resolve ? targets.resolve(null, lat, lon) : null);
+        const goal = supplyNode ? null : (named || (hasTarget && targets && targets.resolve ? targets.resolve(null, lat, lon) : null));
         if (goal && !scripted && posture && !goalAllowed(goal, posture.level)) {
             reject(`goal ${goal.name} is not actionable under posture ${posture.level} (needs ${minPostureOf(goal).toUpperCase()} or higher and a task that is not forbidden)`);
             continue;
@@ -67,6 +77,7 @@ function validateActions(actions, ctx) {
         if (goal && goal.locked && !scripted) { reject(`goal ${goal.name} is locked until ${(goal.blockedBy || []).join(', ')} is completed`); continue; }
 
         const out = { action_type: a.action_type, task: a.task, rationale: a.rationale };
+        if (supplyNode) out.supply_for = supplyNode.name;
         if (hasTarget) out.target_area = { lat, long: lon };
         if (a.target_name) out.target_name = a.target_name;
         if (a.reference_entity) out.reference_entity = a.reference_entity;
@@ -96,6 +107,12 @@ function validateActions(actions, ctx) {
             const units = a.unit_names.map(n => availByName.get(n)).filter(u => u && !usedUnits.has(u.name));
             if (units.length === 0) { reject('unit_names unknown or already assigned'); continue; }
             const first = units[0];
+           
+            if (!scripted && ctx.logistics) {
+                const gate = ctx.logistics.canLaunch(first.airbase, a.task);
+                if (!gate.ok) { reject(gate.reason); continue; }
+            }
+
             const capable = u => (u.missions || []).some(m => upper(m) === a.task);
             if (!capable(first)) { reject(`${first.type} has no ${a.task} capability in its mission array`); continue; }
             let chosen = units.filter(u => u.type === first.type && u.airbase === first.airbase && capable(u));

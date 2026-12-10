@@ -20,6 +20,7 @@ module.exports = async function runCommanderCycle(side, d) {
     }
 
     if (d.goals) d.goals.sync();
+    if (d.logistics) d.logistics.sync(side, forces);
 
     // Always evaluate posture (it also applies the loss-decay), even if the AI call ends up skipped
     let posture;
@@ -44,7 +45,8 @@ module.exports = async function runCommanderCycle(side, d) {
             ballisticRangeKm: state.ballisticRangeKm,
             userContext: forces.instructions,
             unitProfiles: state.unitProfiles,
-            reservedGroups: d.plan ? d.plan.reservedGroups(side) : null
+            reservedGroups: d.plan ? d.plan.reservedGroups(side) : null,
+            logistics: d.logistics ? d.logistics.forSide(side) : null
         });
     } catch (err) {
         ui(`Commander of ${forces.coalition} error: ${err.message}`, 'error');

@@ -30,6 +30,7 @@ const ORDER_SCHEMA = {
                     target_name: { type: 'string', description: 'Goal id, if the order serves a goal.' },
                     route_via: { type: 'string', description: 'border_crossing goal id (ground forces entering enemy territory).' },
                     reference_entity: { type: 'string', description: 'Group/unit referenced by the task (INTERCEPT target, ESCORT group, CSAR pilot).' },
+                    supply_for: { type: 'string', description: "Airbase name to resupply (ONLY for TRANSPORT_LOGISTICS orders that answer a logistics request)." },
                     rationale: { type: 'string', description: 'One short sentence.' }
                 },
                 required: ['action_type', 'task']

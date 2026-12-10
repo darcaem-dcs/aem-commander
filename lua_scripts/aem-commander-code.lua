@@ -705,89 +705,21 @@ function AEM_DeathHandler:onEvent(event)
 end
 world.addEventHandler(AEM_DeathHandler)
 
----------------------------- TODO:
-
--- ======================================================================
--- DEBUG: trace a group that vanishes (remove when done)
--- ======================================================================
-local DBG_FILTER = "TRANSPORT_TROOPS"   -- substring of the group/unit name to watch
-
-local function dbgMatch(name)
-    return name and string.find(string.upper(name), DBG_FILTER, 1, true) ~= nil
-end
-
--- 1) Log EVERY world event whose initiator or target matches the filter
-local DBG_EVENT_NAMES = {}
-for k, v in pairs(world.event) do DBG_EVENT_NAMES[v] = k end
-
-local DBG_Handler = {}
-function DBG_Handler:onEvent(event)
+-- Player take-offs consume supplies of the airbase
+local AEM_SortieHandler = {}
+function AEM_SortieHandler:onEvent(event)
+    if event.id ~= world.event.S_EVENT_TAKEOFF or not event.initiator then return end
     pcall(function()
-        local who = {}
-        for _, key in ipairs({ "initiator", "target" }) do
-            local o = event[key]
-            if o and o.getName then
-                local ok, n = pcall(function() return o:getName() end)
-                if ok and dbgMatch(n) then table.insert(who, key .. "=" .. n) end
-            end
-        end
-        if #who > 0 then
-            env.info(string.format("AEM DBG EVENT t=%.1f %s (%s) %s",
-                timer.getTime(), DBG_EVENT_NAMES[event.id] or "?", tostring(event.id), table.concat(who, " ")))
-        end
+        if not (event.initiator.getPlayerName and event.initiator:getPlayerName()) then return end
+        local c = event.initiator:getCoalition()
+        local side = (c == coalition.side.RED) and "red" or ((c == coalition.side.BLUE) and "blue" or nil)
+        if not side then return end
+        local name = event.place and event.place.getName and event.place:getName()
+        if not name then return end
+        PushEvent(side, { type = "player_sortie", coalition = side, airbase = name })
     end)
 end
-world.addEventHandler(DBG_Handler)
-
--- 2) Poll matching groups: log state every 5 s and report the moment one stops existing
-local dbgTracked = {}
-timer.scheduleFunction(function(_, now)
-    pcall(function()
-        for _, side in ipairs({ coalition.side.RED, coalition.side.BLUE }) do
-            for _, g in pairs(coalition.getGroups(side) or {}) do
-                local name = g:getName()
-                if dbgMatch(name) and not dbgTracked[name] then
-                    dbgTracked[name] = { last = "spawned" }
-                    env.info("AEM DBG TRACK start " .. name)
-                end
-            end
-        end
-        for name, info in pairs(dbgTracked) do
-            local g = Group.getByName(name)
-            local u = g and g:isExist() and g:getUnit(1)
-            if u and u:isExist() then
-                local p, v = u:getPoint(), u:getVelocity()
-                local spd = math.sqrt(v.x^2 + v.y^2 + v.z^2)
-                info.last = string.format("x=%.0f z=%.0f alt=%.0f spd=%.1fm/s inAir=%s life=%.1f",
-                    p.x, p.z, p.y, spd, tostring(u:inAir()), u:getLife())
-                env.info(string.format("AEM DBG %s t=%.1f %s", name, now, info.last))
-            else
-                env.info(string.format("AEM DBG %s DISAPPEARED t=%.1f last state: %s", name, now, info.last))
-                dbgTracked[name] = nil
-            end
-        end
-    end)
-    return now + 5
-end, nil, timer.getTime() + 5)
-
--- 3) Find out WHO calls Destroy through MOOSE (prints a stack trace)
-local function dbgWrapDestroy(class, label)
-    local orig = class.Destroy
-    if not orig then return end
-    class.Destroy = function(self, ...)
-        local ok, name = pcall(function() return self:GetName() end)
-        if ok and dbgMatch(name) then
-            env.info("AEM DBG " .. label .. ":Destroy() called on " .. tostring(name) .. "\n" .. debug.traceback())
-        end
-        return orig(self, ...)
-    end
-end
-dbgWrapDestroy(GROUP, "GROUP")
-dbgWrapDestroy(UNIT, "UNIT")
-
----------------- TODO:
-
-
+world.addEventHandler(AEM_SortieHandler)
 
 -- ======================================================================
 -- GOAL MONITOR
@@ -3453,6 +3385,34 @@ end, {}, 5, 10)
 
 -- End of package manager
 
+-- ======================================================================
+-- SUPPLY DELIVERIES
+-- A flight ordered with supply_for counts as delivered when it reaches the base
+-- ======================================================================
+SCHEDULER:New(nil, function()
+    for groupName, pdata in pairs(AEM_GroupPersistence) do
+        local o = pdata and pdata.orders
+        if o and o.supply_for and o.target_area and not pdata.supplyDelivered then
+            local ok, err = pcall(function()
+                local g = GROUP:FindByName(groupName)
+                if g and g:IsAlive() then
+                    local dest = COORDINATE:NewFromLLDD(o.target_area.lat, o.target_area.long)
+                    if g:GetCoordinate():Get2DDistance(dest) < 4000 then
+                        pdata.supplyDelivered = true
+                        local side = string.lower(pdata.coalitionStr or "")
+                        if side == "red" or side == "blue" then
+                            PushEvent(side, { type = "logistics_delivered", coalition = side, airbase = o.supply_for, groupName = groupName })
+                            FlushEvents()
+                            messageToAll("AEM Commander: supplies delivered to " .. o.supply_for, 10)
+                        end
+                    end
+                end
+            end)
+            if not ok then env.info("AEM Commander: supply watcher error for " .. tostring(groupName) .. ": " .. tostring(err)) end
+        end
+    end
+end, {}, 30, 15)
+
 local function GetClosestParkingSpot(airbaseObj, targetCoord)
     local dcsAirbase = airbaseObj:GetDCSObject()
     if not dcsAirbase then return nil end
@@ -3507,7 +3467,8 @@ local function SpawnAndTask(action, spawnTemplate, spawnAirbase, coalitionStr, p
                 target_name = action.target_name,
                 reference_entity = action.reference_entity,
                 route_via = action.route_via,
-                cap = action.cap
+                cap = action.cap,
+                supply_for = action.supply_for
             }
         }
 

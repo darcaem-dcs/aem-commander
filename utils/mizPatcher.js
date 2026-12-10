@@ -465,20 +465,26 @@ class MizPatcher {
         this.warnings = [];
         logger.info(`--- STARTING LUA SCRIPT & MEDIA INJECTION ---`);
         
-        if (!fs.existsSync(this.mizFilePath)) return false;
+        const dir = path.dirname(this.mizFilePath);
+        const outputPath = path.join(dir, 'aem_next.miz');
+        const tmpPath = outputPath + '.tmp';
+        const ts = new Date().toISOString().replace(/[:.]/g, '-');
+        const inPlace = path.resolve(outputPath).toLowerCase() === path.resolve(this.mizFilePath).toLowerCase();
 
-        // Work on a copy next to the original; the original is never modified
-        const outputPath = path.join(path.dirname(this.mizFilePath), 'aem_next.miz');
-
-        if (path.resolve(outputPath).toLowerCase() === path.resolve(this.mizFilePath).toLowerCase()) {
-            logger.error('Injection aborted: the selected file is already "aem_next.miz". Select the original mission instead.');
-            return false;
+        if (inPlace) {
+            // Re-injecting into the persisted mission: keep a backup of it
+            const bak = path.join(dir, `aem_next_backup_${ts}.miz`);
+            fs.copyFileSync(this.mizFilePath, bak);
+            logger.info(`Backup of persisted mission: ${bak}`);
+        } else if (fs.existsSync(outputPath)) {
+            // Selecting another source would overwrite saved progress: keep the old one
+            const bak = path.join(dir, `aem_next_previous_${ts}.miz`);
+            fs.copyFileSync(outputPath, bak);
+            this.warn(`An existing aem_next.miz was replaced. The previous one was saved as ${path.basename(bak)}.`);
         }
 
-        fs.copyFileSync(this.mizFilePath, outputPath);   // overwrites a previous aem_next.miz
-        logger.info(`Created working copy: ${outputPath}`);
-
-        const zip = new AdmZip(outputPath);
+        fs.copyFileSync(this.mizFilePath, tmpPath);
+        const zip = new AdmZip(tmpPath);
 
         // 1. Add Lua and Media files to the archive
         luaFiles.forEach(file => zip.addFile(`l10n/DEFAULT/${file.name}`, Buffer.from(file.content, 'utf8')));
@@ -486,7 +492,7 @@ class MizPatcher {
 
         // 2. Read existing DCS configuration files
         const missionEntry = zip.getEntry('mission');
-        if (!missionEntry) { fs.unlinkSync(outputPath); return false; }
+        if (!missionEntry) { fs.unlinkSync(tmpPath); return false; }
 
         let missionText = zip.readAsText(missionEntry, 'utf8');
         let dictText = zip.getEntry('l10n/DEFAULT/dictionary') ? zip.readAsText('l10n/DEFAULT/dictionary', 'utf8') : "dictionary = {\n}\n";
@@ -829,7 +835,8 @@ class MizPatcher {
         zip.addFile('l10n/DEFAULT/dictionary', Buffer.from(dictText, 'utf8')); 
         zip.addFile('l10n/DEFAULT/mapResource', Buffer.from(mapResText, 'utf8')); 
         
-        zip.writeZip(outputPath);
+        zip.writeZip(tmpPath);
+        fs.renameSync(tmpPath, outputPath);
         logger.info(`Successfully appended trigger at position [${nIdx}] and patched dictionaries.`);
         return outputPath;
     }

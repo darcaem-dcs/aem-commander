@@ -96,6 +96,7 @@ function startPlanLoop() {
     stopPlanLoop();
     planIntervalId = setInterval(() => {
         if (!dcsSocket) return;
+        logistics.tick(Date.now());
         ['red', 'blue'].forEach(side => {
             if (!state[side].forces) return;
             try {
@@ -132,6 +133,14 @@ const goalManager = new GoalManager({
         state[enemy].aiLogs.push(`CRITICAL ALERT: Our ballistic missile depot ${g.name} was destroyed by enemy forces! We lost ${lost} missiles.`);
         logger.info(`[AEM] ${enemy} lost ${lost} ballistic missiles due to depot strike.`);
     }
+});
+
+// Logistics (supply ledger per airbase)
+const LogisticsManager = require('./utils/logisticsManager.js');
+const logistics = new LogisticsManager({
+    ui: (m, t) => { logger.info(`[logistics] ${m}`); if (mainWindow) mainWindow.webContents.send('log-message', m, t); },
+    aiLog: (side, text) => { if (state[side]) state[side].aiLogs.push(text); },
+    save: ledger => { if (persistence.currentFile && state.persistState) persistence.setLogistics(ledger); }
 });
 
 function startServer() {
@@ -201,6 +210,7 @@ function startServer() {
             persistence = new PersistenceManager();
             plan.reset();
             goalManager.reset();
+            logistics.reset();
             activeDeployments = {};
             
             if (mainWindow) {
@@ -231,6 +241,7 @@ function startServer() {
             persistence = new PersistenceManager();
             plan.reset();
             goalManager.reset();
+            logistics.reset();
             activeDeployments = {};
             
             if (mainWindow) {
@@ -267,6 +278,8 @@ function sendOrdersToDCS(coalition, actions) {
     if(dcsSocket) {
         const payload = JSON.stringify({ type: "ORDERS", coalition, actions });
         dcsSocket.write(payload + "\n");
+        const side = String(coalition).toLowerCase();
+        if (side === 'red' || side === 'blue') logistics.noteOrders(side, actions);
         logger.info(`Send orders to DCS (${coalition}): ${JSON.stringify(actions)}`);
     }
 }
@@ -305,6 +318,7 @@ function routeDCSMessage(msg) {
         // Mission plan (goal overrides, custom goals, dependencies)
         plan.reset();
         goalManager.reset();
+        logistics.reset();
         const planPath = getPlanPath(incomingMission);
         const planRes = plan.load(planPath);
         const planUi = (m, t) => { logger.info(`[plan] ${m}`); if (mainWindow) mainWindow.webContents.send('log-message', m, t); };
@@ -318,6 +332,7 @@ function routeDCSMessage(msg) {
         planRes.warnings.forEach(w => planUi(`Mission plan: ${w}`, 'error'));
         if (persistence.currentFile) {
             goalManager.loadSaved(persistence.getGoalStates(), persistence.getCompletedGoals());  // also fills plan.completed
+            logistics.loadSaved(persistence.getLogistics());
             plan.setExecuted(persistence.getExecutedOrders());
             syncReservedUnits();
         }
@@ -477,6 +492,7 @@ function routeDCSMessage(msg) {
     if (msg.type === "AIRBASES") {
         state.theatre.airbases = Array.isArray(msg.data) ? msg.data : [];
         logger.info(`Received ${state.theatre.airbases.length} airbases from DCS.`);
+        logistics.ingestAirbases(state.theatre.airbases);
         return;
     }
 
@@ -547,6 +563,12 @@ function routeDCSMessage(msg) {
                         }
                         goalManager.releaseGroup(event.groupName, 'landed');
                         break;
+                    case 'logistics_delivered':   // from the Lua delivery watcher
+                        logistics.deliver(coal, event.airbase);
+                        break;
+                    case 'player_sortie':         // a human took off from an airbase
+                        logistics.chargePlayerSortie(coal, event.airbase);
+                        break;
                     case 'captured':    // only completes goals declared with completion=order
                         if (goalManager.completeByOrder(event.goalName, { by: `infantry deployed by ${event.groupName}` })) {
                             ai(`Goal ${event.goalName} has been secured: infantry deployed by ${event.groupName}.`);
@@ -610,7 +632,9 @@ function triggerMapUpdate() {
             },
             territory: {
                 border: state.red.territory ? state.red.territory.border : null
-            }
+            },
+            goals: goalManager.snapshot('red'),
+            logistics: logistics.snapshot('red')
         },
         blue: {
             forces: {
@@ -626,7 +650,9 @@ function triggerMapUpdate() {
             },
             territory: {
                 border: state.blue.territory ? state.blue.territory.border : null
-            }
+            },
+            goals: goalManager.snapshot('blue'),
+            logistics: logistics.snapshot('blue'),
         }
     };
 
@@ -663,7 +689,8 @@ async function processCommander(side) {
         getMainWindow: () => mainWindow,
         sendOrdersToDCS, sendMessageToDCS, triggerMapUpdate,
         retry: (s) => processCommander(s),
-        goals: goalManager
+        goals: goalManager,
+        logistics
     });
 }
 
@@ -821,6 +848,7 @@ ipcMain.handle('stop-monitor', async () => {
     persistence = new PersistenceManager();
     plan.reset();
     goalManager.reset();
+    logistics.reset()
     activeDeployments = {};
     groupsToPersist = [];
     missionAbsTime = 0;

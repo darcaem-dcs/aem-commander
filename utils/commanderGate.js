@@ -22,7 +22,8 @@ function computeSignatures(ctx, opts = {}) {
         ballistic: ctx.ballisticCount || 0,
         goals: goals.map(g => `${g.name}:${g.type}:${g.priority}`),
         goalThreats,
-        intruders: bucketCounts(threatCounts(enemies.filter(inFriendly), 'threat'))
+        intruders: bucketCounts(threatCounts(enemies.filter(inFriendly), 'threat')),
+        supply: ctx.logistics ? ctx.logistics.needs() : []
     });
 
     const active = {};

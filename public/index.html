@@ -902,6 +902,10 @@
                             </h4>
                             <div id="goalsList" class="debug-list"></div>
                         </div>
+                        <div class="debug-panel">
+                            <h4>Supplies</h4>
+                            <div id="logisticsList" class="debug-list"></div>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -1925,6 +1929,23 @@
             });
         }
 
+        function renderLogisticsPanel(sideData) {
+            const box = document.getElementById('logisticsList');
+            if (!box) return;
+            box.replaceChildren();
+            const list = (sideData && sideData.logistics) || [];
+            if (!list.length) { box.append(mmEl('div', { class: 'empty-list', textContent: 'No supply data yet' })); return; }
+            [...list].sort((a, b) => a.pct - b.pct).forEach(n => {
+                const color = n.level === 'critical' ? '#dc3545' : n.level === 'low' ? '#ffc107' : '#198754';
+                box.append(mmEl('div', { class: 'debug-item' },
+                    mmEl('div', { style: 'flex: 1; min-width: 0;' },
+                        mmEl('span', { class: 'unit-name', textContent: n.name }),
+                        mmEl('span', { class: 'unit-meta', textContent: n.pending ? 'resupply on the way' : n.level }),
+                        mmEl('div', { class: 'goal-bar' }, mmEl('div', { style: `width: ${n.pct}%; background: ${color};` }))),
+                    mmEl('span', { class: 'unit-qty', style: `color: ${color};`, textContent: n.pct + '%' })));
+            });
+        }
+
         // Function to map beacon types to FontAwesome icons
         function getBeaconIcon(beaconType) {
             let iconClass = "fa-solid fa-tower-cell";
@@ -2323,6 +2344,7 @@
             }
 
             renderGoalsPanel(sideData);
+            renderLogisticsPanel(sideData);
             updateDebugLists(sideData, currentMapView);
         }
 		
