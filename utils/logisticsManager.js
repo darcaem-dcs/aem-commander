@@ -180,6 +180,7 @@ class LogisticsManager {
             this._refreshLevel(n, now);
             // a pending AI resupply expires; one tied to a board mission lives as long as the mission
             if (n.pending && !n.pending.mission && now - n.pending.at > c.pendingMs) n.pending = null;
+            if (n.boost && n.boost.until <= now) n.boost = null;
         });
         this.dirty = true;
         this._maybeSave(now);
@@ -201,7 +202,11 @@ class LogisticsManager {
 
     // ---- consumption / delivery -------------------------------------------
 
+    _boosted(n, now = Date.now()) { return !!(n.boost && n.boost.until > now); }
+    isBoosted(n, now = Date.now()) { return this._boosted(n, now); }
+
     _spend(n, pct, now) {
+        if (this._boosted(n, now)) pct *= n.boost.factor;        // rested crews: cheaper sorties
         n.stock = clamp(n.stock - n.capacity * pct / 100, 0, n.capacity);
         this._refreshLevel(n, now);
         this.dirty = true;
@@ -255,6 +260,50 @@ class LogisticsManager {
         return true;
     }
 
+    /** Supplies given for a reason other than a supply transport (funding, hospital...). Returns false if the base is unknown. */
+    grant(side, airbase, pct, why, now = Date.now()) {
+        const n = this.nodes.get(key(side, airbase));
+        if (!n || !(pct > 0)) return false;
+        const before = Math.round(this._pct(n));
+        n.stock = clamp(n.stock + n.capacity * pct / 100, 0, n.capacity);
+        this._refreshLevel(n, now);
+        this.dirty = true;
+        const after = Math.round(this._pct(n));
+        this.h.aiLog(side, `Supplies at ${airbase} +${pct}% (${why}): ${before}% -> ${after}%.`);
+        this.h.ui(`Supplies at ${airbase} +${pct}% (${why}): ${before}% -> ${after}%.`, 'success');
+        this._maybeSave(now, true);
+        return true;
+    }
+
+    /** Same for every base of the coalition (one log line). */
+    grantAll(side, pct, why, now = Date.now()) {
+        if (!(pct > 0)) return 0;
+        let count = 0;
+        this.nodes.forEach(n => {
+            if (n.side !== side) return;
+            n.stock = clamp(n.stock + n.capacity * pct / 100, 0, n.capacity);
+            this._refreshLevel(n, now);
+            count++;
+        });
+        if (count) {
+            this.dirty = true;
+            this.h.aiLog(side, `All our bases received +${pct}% supplies (${why}).`);
+            this.h.ui(`All bases +${pct}% supplies (${why}).`, 'success');
+            this._maybeSave(now, true);
+        }
+        return count;
+    }
+
+    /** Rested crews: the sortie cost of the base is multiplied by `factor` for `ms`. */
+    boost(side, airbase, factor, ms, now = Date.now()) {
+        const n = this.nodes.get(key(side, airbase));
+        if (!n) return false;
+        n.boost = { factor, until: now + ms };
+        this.h.aiLog(side, `Crews at ${airbase} are rested: sorties from there are cheaper for a while.`);
+        this.h.ui(`Crews at ${airbase} rested: cheaper sorties for ${Math.round(ms / 60000)} min.`, 'success');
+        return true;
+    }
+
     /** Marks a base as "resupply on its way" for a player mission (lives until the mission ends). */
     setPending(side, airbase, info) {
         const n = this.nodes.get(key(side, airbase));
@@ -305,11 +354,11 @@ class LogisticsManager {
     }
 
     /** For the map / UI. Every node of the side, any level. */
-    snapshot(side) {
+    snapshot(side, now = Date.now()) {
         return [...this.nodes.values()].filter(n => n.side === side).map(n => ({
             name: n.name, lat: n.lat, lon: n.lon, level: n.level,
             stock: r1(n.stock), capacity: n.capacity, pct: Math.round(this._pct(n)), units: n.units,
-            pending: !!n.pending
+            pending: !!n.pending, boosted: this._boosted(n, now)
         }));
     }
 

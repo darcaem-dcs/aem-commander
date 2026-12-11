@@ -137,6 +137,7 @@ const LogisticsBoard = require('./utils/logisticsBoard.js');
 const logisticsBoard = new LogisticsBoard({
     logistics,
     send: (side, missions) => sendOrdersToDCS(side.toUpperCase(), [{ action_type: 'logistics_board', side, missions }]),
+    threat: (side, delta, why) => adjustThreat(side, delta, why),
     ui: (m, t) => { logger.info(`[logistics] ${m}`); if (mainWindow) mainWindow.webContents.send('log-message', m, t); }
 }, { sides: ['red', 'blue'] });   // singleplayer: put only your coalition here, e.g. ['blue']
 
@@ -271,6 +272,19 @@ function stopServer() {
             logger.info('TCP Server stopped.');
         });
     }
+}
+
+// Tension of a coalition (eventThreatBonus, the same value that losses raise). delta < 0 de-escalates.
+function adjustThreat(side, delta, why) {
+    const s = state[side];
+    if (!s) return;
+    s.eventThreatBonus = Math.max(0, (s.eventThreatBonus || 0) + delta);
+    if (persistence.currentFile && state.persistState) {
+        if (persistence.state.eventThreatBonus == null) persistence.state.eventThreatBonus = {};
+        persistence.state.eventThreatBonus[side] = s.eventThreatBonus;
+        persistence.saveState();
+    }
+    logger.info(`[logistics] tension ${side} ${delta > 0 ? '+' : ''}${delta} (${why}) -> ${s.eventThreatBonus}`);
 }
 
 function sendOrdersToDCS(coalition, actions) {

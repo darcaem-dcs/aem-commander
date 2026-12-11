@@ -3418,6 +3418,7 @@ end, {}, 30, 15)
 --
 -- Node owns the missions. It sends the open ones with a "logistics_board" action; this block shows them in
 -- the F10 menu of the coalition and reports what the pilot does (accepted / loaded / delivered / ended).
+-- Mission types (CARGO / PERSONNEL / VIP / MEDEVAC) share the same load -> fly -> unload flow; only the wording differs.
 -- Singleplayer: the pilot is world.getPlayer() (same assumption as the QRA and CSAR modules).
 --
 -- PLACE this block after the SUPPLY DELIVERIES scheduler (it needs PushEvent, FlushEvents and AEM_NextMarkId).
@@ -3427,6 +3428,14 @@ AEM_LogBoard = AEM_LogBoard or { open = { red = {}, blue = {} }, active = {}, me
 
 local LOG_RADIUS_M  = 3000   -- the pilot must be this close to the base point to load / unload
 local LOG_MAX_SPEED = 2      -- m/s: "stopped"
+
+local LOG_WORDS = {
+    CARGO     = { load = "Load cargo",       unload = "Unload cargo",       noun = "cargo",      loaded = "cargo loaded" },
+    PERSONNEL = { load = "Embark personnel", unload = "Disembark personnel", noun = "personnel",  loaded = "personnel on board" },
+    VIP       = { load = "Embark VIP",       unload = "Disembark VIP",       noun = "VIP",        loaded = "VIP on board" },
+    MEDEVAC   = { load = "Load casualties",  unload = "Unload casualties",   noun = "casualties", loaded = "casualties on board" }
+}
+local function logWords(m) return LOG_WORDS[m.type or "CARGO"] or LOG_WORDS.CARGO end
 
 local function logSideNum(side) return (side == "red") and coalition.side.RED or coalition.side.BLUE end
 
@@ -3490,15 +3499,15 @@ local function logRebuildMenu(side)
         local m = act.mission
         local sub = missionCommands.addSubMenuForCoalition(n, string.format("ACTIVE: %s -> %s", m.origin.name, m.dest.name), root)
         missionCommands.addCommandForCoalition(n, "Briefing / status", sub, function() logShowBriefing(side) end)
-        missionCommands.addCommandForCoalition(n, "Load cargo", sub, function() logLoad(side) end)
-        missionCommands.addCommandForCoalition(n, "Unload cargo", sub, function() logUnload(side) end)
+        missionCommands.addCommandForCoalition(n, logWords(m).load, sub, function() logLoad(side) end)
+        missionCommands.addCommandForCoalition(n, logWords(m).unload, sub, function() logUnload(side) end)
         local ab = missionCommands.addSubMenuForCoalition(n, "Abort mission...", sub)
         missionCommands.addCommandForCoalition(n, "CONFIRM abort", ab, function() logEnd(side, "aborted") end)
     else
         for _, m in ipairs(list) do
             local id = m.id
             missionCommands.addCommandForCoalition(n,
-                string.format("Accept: %s -> %s (+%d%%, %d km)", m.origin.name, m.dest.name, math.floor(m.amount or 0), math.floor(m.distance_km or 0)),
+                string.format("Accept: [%s] %s -> %s (%s, %d km)", m.title or "Cargo", m.origin.name, m.dest.name, m.reward or "", math.floor(m.distance_km or 0)),
                 root, function() logAccept(side, id) end)
         end
     end
@@ -3513,14 +3522,17 @@ logShowBriefing = function(side, prefix)
     local a = AEM_LogBoard.active[side]
     if not a then logSay(side, "HQ: no active logistics mission.", 8) return end
     local m = a.mission
+    local w = logWords(m)
     local target = a.loaded and m.dest or m.origin
     local lines = {}
     if prefix then table.insert(lines, prefix) end
-    table.insert(lines, string.format("HQ LOGISTICS: %s -> %s (+%d%% supplies)", m.origin.name, m.dest.name, math.floor(m.amount or 0)))
+    table.insert(lines, string.format("HQ LOGISTICS [%s]: %s -> %s (%s)", m.title or "Cargo", m.origin.name, m.dest.name, m.reward or ""))
     if a.loaded then
-        table.insert(lines, "Cargo on board. Fly to " .. m.dest.name .. ", land, stop and use F10 > Logistics > ACTIVE > Unload cargo.")
+        table.insert(lines, string.format("%s. Fly to %s, land, stop and use F10 > Logistics > ACTIVE > %s.",
+            string.upper(string.sub(w.loaded, 1, 1)) .. string.sub(w.loaded, 2), m.dest.name, w.unload))
+        if m.type == "VIP" then table.insert(lines, "Losing the aircraft with the VIP on board will raise tension.") end
     else
-        table.insert(lines, "Land at " .. m.origin.name .. ", stop and use F10 > Logistics > ACTIVE > Load cargo.")
+        table.insert(lines, "Land at " .. m.origin.name .. ", stop and use F10 > Logistics > ACTIVE > " .. w.load .. ".")
     end
     table.insert(lines, "Next stop: " .. target.name .. "  " .. logPtCoord(target):ToStringLLDDM())
     pcall(function()
@@ -3555,7 +3567,7 @@ logAccept = function(side, id)
         deadline = timer.getTime() + (mission.active_minutes or 60) * 60
     }
     b.active[side] = a
-    logMark(a, mission.origin, "Cargo pickup: " .. mission.origin.name, { 0, 0.8, 0.2, 1 })
+    logMark(a, mission.origin, "Pickup: " .. mission.origin.name, { 0, 0.8, 0.2, 1 })
 
     PushEvent(side, { type = "logistics_accepted", coalition = side, missionId = mission.id,
         groupName = a.gname, playerName = unit:getPlayerName() })
@@ -3567,23 +3579,23 @@ end
 logLoad = function(side)
     local a = AEM_LogBoard.active[side]
     if not a then return end
-    if a.loaded then logSay(side, "HQ: the cargo is already on board.", 8) return end
+    if a.loaded then logSay(side, "HQ: the " .. logWords(a.mission).noun .. " is already on board.", 8) return end
     local why = logWhyNotAtBase(a, a.mission.origin, a.mission.origin.name)
     if why then logSay(side, "HQ: cannot load, " .. why .. ".", 10) return end
 
     a.loaded = true
     logClearMarks(a)
-    logMark(a, a.mission.dest, "Cargo drop: " .. a.mission.dest.name, { 0, 0.4, 1, 1 })
+    logMark(a, a.mission.dest, "Drop-off: " .. a.mission.dest.name, { 0, 0.4, 1, 1 })
     PushEvent(side, { type = "logistics_loaded", coalition = side, missionId = a.mission.id })
     FlushEvents()
-    logShowBriefing(side, "HQ: cargo loaded.")
+    logShowBriefing(side, "HQ: " .. logWords(a.mission).loaded .. ".")
 end
 
 logUnload = function(side)
     local b = AEM_LogBoard
     local a = b.active[side]
     if not a then return end
-    if not a.loaded then logSay(side, "HQ: you have not loaded any cargo yet.", 8) return end
+    if not a.loaded then logSay(side, "HQ: nothing on board yet: use " .. logWords(a.mission).load .. " first.", 8) return end
     local why = logWhyNotAtBase(a, a.mission.dest, a.mission.dest.name)
     if why then logSay(side, "HQ: cannot unload, " .. why .. ".", 10) return end
 
@@ -3592,7 +3604,7 @@ logUnload = function(side)
     PushEvent(side, { type = "logistics_delivered", coalition = side, missionId = a.mission.id,
         airbase = a.mission.dest.name, groupName = a.gname })
     FlushEvents()
-    logSay(side, "HQ: cargo delivered to " .. a.mission.dest.name .. ". Well done.", 12)
+    logSay(side, "HQ: " .. (a.mission.title or "Cargo") .. " delivered to " .. a.mission.dest.name .. ". Well done.", 12)
     logRebuildLater(side)
 end
 
@@ -3603,7 +3615,7 @@ logEnd = function(side, result)
     if not a then return end
     logClearMarks(a)
     b.active[side] = nil
-    PushEvent(side, { type = "logistics_ended", coalition = side, missionId = a.mission.id, result = result })
+    PushEvent(side, { type = "logistics_ended", coalition = side, missionId = a.mission.id, result = result, loaded = a.loaded })
     FlushEvents()
     logSay(side, "HQ: logistics mission closed (" .. result .. ").", 10)
     logRebuildLater(side)
@@ -3635,6 +3647,8 @@ SCHEDULER:New(nil, function()
         end
     end
 end, {}, 20, 10)
+
+-- End of Logistics Board
 
 local function GetClosestParkingSpot(airbaseObj, targetCoord)
     local dcsAirbase = airbaseObj:GetDCSObject()

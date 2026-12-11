@@ -1941,8 +1941,8 @@
                 box.append(mmEl('div', { class: 'task-header', textContent: `Missions (${missions.length})` }));
                 missions.forEach(m => box.append(mmEl('div', { class: 'debug-item' },
                     mmEl('div', {},
-                        mmEl('span', { class: 'unit-name', textContent: `${m.origin} \u2192 ${m.dest}` }),
-                        mmEl('span', { class: 'unit-meta', textContent: `${m.state.toLowerCase()} \u00b7 +${m.amountPct}% \u00b7 ${m.minutesLeft} min left` + (m.player ? ` \u00b7 ${m.player}` : '') })))));
+                        mmEl('span', { class: 'unit-name', textContent: `${m.title}: ${m.origin} \u2192 ${m.dest}` }),
+                        mmEl('span', { class: 'unit-meta', textContent: `${m.state.toLowerCase()} \u00b7 ${m.reward} \u00b7 ${m.minutesLeft} min left` + (m.player ? ` \u00b7 ${m.player}` : '') })))));
             }
 
             if (bases.length) {
