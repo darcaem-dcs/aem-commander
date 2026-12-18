@@ -4522,7 +4522,7 @@ function ProcessAIOrders(actions, coalitionStr)
                                 local FlightGroup = FLIGHTGROUP:New(NewGroup)
                                 local combatMission = nil
                                 
-                                if task == "CAP" or task == "ESCORT" then combatMission = missionCAP(zoneName, targetCoord, FlightGroup, action.cap)
+                                if task == "CAP" or task == "ESCORT" then combatMission = missionCAP(zoneName, targetCoord, FlightGroup, pData.orders.cap)
                                 elseif task == "INTERCEPT" then combatMission = missionIntercept(zoneName, targetCoord, pData.orders.reference_entity)
                                 elseif task == "CAS" then combatMission = missionCAS(zoneName, targetCoord)
                                 elseif task == "SEAD" then combatMission = missionSEAD(zoneName, targetCoord, FlightGroup)
