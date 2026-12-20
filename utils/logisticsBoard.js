@@ -24,8 +24,8 @@
 const TYPES = {
     CARGO:     { title: 'Cargo',         weight: 50 },
     PERSONNEL: { title: 'Personnel',     weight: 20 },
-    VIP:       { title: 'VIP transport', weight: 15, activeMs: 45 * 60000 },
-    MEDEVAC:   { title: 'Medevac',       weight: 15, activeMs: 30 * 60000, openMs: 20 * 60000 }
+    VIP:       { title: 'VIP transport', weight: 15 },
+    MEDEVAC:   { title: 'Medevac',       weight: 15, openMs: 20 * 60000 }
 };
 
 const DEFAULTS = {
@@ -37,7 +37,6 @@ const DEFAULTS = {
     cooldownMinMs: 10 * 60000,     // routine missions: random wait between two of them
     cooldownMaxMs: 25 * 60000,
     openMs: 30 * 60000,            // an unanswered mission disappears after this
-    activeMs: 60 * 60000,          // time the pilot has once the mission is accepted
     timeoutSlackMs: 5 * 60000,     // Node waits this much longer than Lua before declaring a silent mission failed
     minDistKm: 10,                 // origin and destination are never closer / farther than this
     maxDistKm: 400,
@@ -53,7 +52,12 @@ const DEFAULTS = {
         vipLossTension: 30,        // tension added if the aircraft is lost with the VIP on board
         medevacSupplyPct: 15,      // +% supplies at the hospital
         medevacTension: 10
-    }
+    },
+    
+    // time the pilot has once a mission is accepted: depends on the distance and the urgency
+    cruiseKmh: 185,                                               // assumed average speed
+    calm:   { factor: 3, extraMin: 60, minMin: 120, maxMin: 240 },   // routine cargo, personnel
+    urgent: { factor: 1.5, extraMin: 20, minMin: 25 },                 // VIP, medevac, supplies for a low base
 };
 
 const LIVE = new Set(['OPEN', 'ACCEPTED', 'LOADED']);
@@ -72,7 +76,9 @@ class LogisticsBoard {
         this.cfg = {
             ...DEFAULTS, ...options,
             types: { ...DEFAULTS.types, ...(options.types || {}) },
-            rewards: { ...DEFAULTS.rewards, ...(options.rewards || {}) }
+            rewards: { ...DEFAULTS.rewards, ...(options.rewards || {}) },
+            calm: { ...DEFAULTS.calm, ...(options.calm || {}) },
+            urgent: { ...DEFAULTS.urgent, ...(options.urgent || {}) }
         };
         this.reset();
     }
@@ -106,6 +112,17 @@ class LogisticsBoard {
             case 'MEDEVAC': return `+${r.medevacSupplyPct}% supplies, lower tension`;
             default: return '';
         }
+    }
+
+    // Minutes the pilot has after accepting: scales with the distance, tight for urgent missions
+    _activeMs(type, dest, distKm) {
+        const c = this.cfg;
+        const urgent = type === 'VIP' || type === 'MEDEVAC' || (type === 'CARGO' && dest.level !== 'ok');
+        const p = urgent ? c.urgent : c.calm;
+        const travelMin = distKm / c.cruiseKmh * 60;
+        let min = Math.max(p.minMin, travelMin * p.factor + p.extraMin);
+        if (p.maxMin) min = Math.max(travelMin * 1.5, Math.min(min, p.maxMin));   // never shorter than 1.5x the flight
+        return Math.round(min) * 60000;
     }
 
     // ---- periodic work ----------------------------------------------------
@@ -239,7 +256,7 @@ class LogisticsBoard {
             origin: { name: origin.name, lat: origin.lat, lon: origin.lon },
             dest: { name: dest.name, lat: dest.lat, lon: dest.lon },
             amountPct, distKm: Math.round(distKm(origin, dest)), createdAt: now, acceptedAt: null, endedAt: null, reason: '', player: '',
-            openMs: T.openMs || c.openMs, activeMs: T.activeMs || c.activeMs
+            openMs: T.openMs || c.openMs, activeMs: this._activeMs(type, dest, distKm(origin, dest))
         };
         m.reward = this._rewardText(m);
         this.missions.set(m.id, m);
