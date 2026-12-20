@@ -676,7 +676,6 @@ function triggerMapUpdate() {
             territory: {
                 border: state.red.territory ? state.red.territory.border : null
             },
-            goals: goalManager.snapshot('red'),
             logistics: logistics.snapshot('red'),
             logisticsMissions: logisticsBoard.snapshot('red')
         },
@@ -695,7 +694,6 @@ function triggerMapUpdate() {
             territory: {
                 border: state.blue.territory ? state.blue.territory.border : null
             },
-            goals: goalManager.snapshot('blue'),
             logistics: logistics.snapshot('blue'),
             logisticsMissions: logisticsBoard.snapshot('blue')
         }
@@ -893,7 +891,8 @@ ipcMain.handle('stop-monitor', async () => {
     persistence = new PersistenceManager();
     plan.reset();
     goalManager.reset();
-    logistics.reset()
+    logistics.reset();
+    logisticsBoard.reset();
     activeDeployments = {};
     groupsToPersist = [];
     missionAbsTime = 0;

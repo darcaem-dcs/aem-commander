@@ -4844,7 +4844,7 @@ end
 
 local function switchDebug()
 	MODULE_DEBUG = not MODULE_DEBUG
-	trigger.action.outText("AEM Commander debug messages " .. ("activated" and MODULE_DEBUG or "deactivated"), t)
+	trigger.action.outText("AEM Commander debug messages " .. (MODULE_DEBUG and "activated" or "deactivated"), 10)
 end
 
 local function GetPersistentGroups()

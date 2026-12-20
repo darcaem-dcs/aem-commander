@@ -25,7 +25,6 @@ module.exports = async function runCommanderCycle(side, d) {
     // Always evaluate posture (it also applies the loss-decay), even if the AI call ends up skipped
     let posture;
     try {
-        if (d.goals) d.goals.sync();
         posture = threatAnalysis.getPostureRestriction(cState, side, state.escalationEnabled, mainWindow, persistence);
     } catch (err) {
         ui(`Commander of ${side}: posture/goal error: ${err.message}`, 'error');
