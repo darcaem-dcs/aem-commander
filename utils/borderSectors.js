@@ -169,4 +169,7 @@ function computeSectors(ownBorder, enemyBorder, opts = {}) {
     return sectors;
 }
 
-module.exports = { computeSectors, pointInBorder, DEFAULTS };
+module.exports = {
+    computeSectors, pointInBorder, DEFAULTS,
+    geo: { norm, makeProjection, insideRing, distToRing, hyp }
+};

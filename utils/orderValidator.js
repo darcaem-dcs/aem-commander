@@ -1,4 +1,5 @@
 // Hard-enforces in code the rules the old prompt only *asked* the model to follow.
+const { planSafeRoute } = require('./safeRoute.js');
 const { goalAllowed, minPostureOf } = require('./posture.js');
 const SUPPORT_TASKS = new Set(['CAP', 'CAS', 'STRIKE', 'SEAD', 'FIRE_SUPPORT']);
 const GROUND_PUSH = new Set(['ASSAULT', 'TRANSPORT_TROOPS']);
@@ -102,6 +103,23 @@ function validateActions(actions, ctx) {
             out.route_via = best.name;
         };
 
+        // Logistics flights (planes / helos) never enter enemy territory: plan waypoints or reject
+        const safeRoute = (cat, fromLat, fromLon) => {
+            if (a.task !== 'TRANSPORT_LOGISTICS' || !hasTarget || !ctx.enemyBorder) return null;
+            if (cat !== 'Air' && cat !== 'Helo') return null;
+            
+            const routing = {
+                ...(cat === 'Helo' ? { beaconMinKm: 60, beaconSoftLegKm: 50, beaconHardLegKm: 100 } : {}),
+                ...(ctx.routing || {}),
+                beacons: ctx.navaids
+            };
+            const r = planSafeRoute({ lat: fromLat, lon: fromLon }, { lat, lon }, ctx.enemyBorder, routing);
+
+            if (!r.ok) return r.reason;
+            if (r.via.length) out.route = r.via;
+            return null;
+        };
+
         if (a.action_type === 'new') {
             if (newCount >= maxNew) { reject(`max ${maxNew} new orders per cycle`); continue; }
             const units = a.unit_names.map(n => availByName.get(n)).filter(u => u && !usedUnits.has(u.name));
@@ -115,6 +133,8 @@ function validateActions(actions, ctx) {
 
             const capable = u => (u.missions || []).some(m => upper(m) === a.task);
             if (!capable(first)) { reject(`${first.type} has no ${a.task} capability in its mission array`); continue; }
+            const why = safeRoute(first.category, first.lat, first.lon);
+            if (why) { reject(`no safe route: ${why}`); continue; }
             let chosen = units.filter(u => u.type === first.type && u.airbase === first.airbase && capable(u));
 
             if (first.category === 'Air') {                           // fixed-wing flights are exactly 2 aircraft
@@ -146,6 +166,8 @@ function validateActions(actions, ctx) {
                 if (d < 50 || d > (ctx.ballisticRangeKm || 290)) { reject(`target ${Math.round(d)}km away, outside 50-${ctx.ballisticRangeKm}km`); continue; }
                 ballisticUsed++;
             }
+            const why = safeRoute(g.category, g.lat, g.lon);
+            if (why) { reject(`no safe route: ${why}`); continue; }
             fixRoute(g.lat, g.lon);
             usedGroups.add(g.name);
             out.group_name = g.name;

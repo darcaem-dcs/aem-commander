@@ -130,7 +130,8 @@ class CommanderEngine {
     _vctx(sctx) {
         return { forces: sctx.forces, targets: sctx.targets, territory: sctx.territory, posture: sctx.posture,
             maxNew: this.opts.maxNewPerCycle, ballisticCount: sctx.ballisticCount, ballisticRangeKm: sctx.ballisticRangeKm,
-            reservedGroups: sctx.reservedGroups, logistics: sctx.logistics };
+            reservedGroups: sctx.reservedGroups, logistics: sctx.logistics,
+            enemyBorder: sctx.enemyBorder, navaids: sctx.navaids};
     }
 
     _finish(side, sctx, sig, logsSeen, res) {

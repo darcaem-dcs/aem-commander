@@ -39,7 +39,9 @@ function runDueOrders(side, d) {
 
     const ctx = {
         forces, targets: cState.targets, territory: cState.territory, posture: null, scripted: true,
-        ballisticCount: persistence.getBallisticMissileCount(side), ballisticRangeKm: state.ballisticRangeKm
+        ballisticCount: persistence.getBallisticMissileCount(side), ballisticRangeKm: state.ballisticRangeKm,
+        enemyBorder: state.theatre ? state.theatre.borders[side === 'red' ? 'blue' : 'red'] : null,
+        navaids: state.theatre ? state.theatre.navaids : []
     };
     const note = (order, reason) => plan.noteOnce(`ord:${order.id}:${reason}`,
         `Scripted order "${labelOf(order)}" not issued yet: ${reason} (will retry).`, m => ui(m, 'info'));

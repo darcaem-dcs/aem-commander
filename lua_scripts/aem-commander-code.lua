@@ -3093,9 +3093,18 @@ local function RouteGroundUnit(group, targetCoord, speed, route_via_name, taskTy
 	
 end
 
-local function RouteAirplaneDrop(group, targetCoord, speed, altitude, taskType, coalitionStr)
+local function viaCoords(route)
+    local list = {}
+    for _, p in ipairs(route or {}) do table.insert(list, COORDINATE:NewFromLLDD(p.lat, p.long)) end
+    return list
+end
+
+local function RouteAirplaneDrop(group, targetCoord, speed, altitude, taskType, coalitionStr, route)
     local waypoints = {}
     table.insert(waypoints, group:GetCoordinate():WaypointAir(speed, "Turning Point", "Fly Over", altitude))
+    for _, c in ipairs(viaCoords(route)) do
+        table.insert(waypoints, c:WaypointAir(speed, "Turning Point", "Fly Over", altitude))
+    end
     
     local wpTarget = targetCoord:WaypointAir(speed, "Turning Point", "Fly Over", altitude)
     if taskType == "TRANSPORT_TROOPS" then
@@ -3112,18 +3121,21 @@ local function atAGL(coord, agl)
     return COORDINATE:NewFromVec3({ x = v.x, y = agl, z = v.z })
 end
 
-local function RouteHeloDrop(group, targetCoord, speed, altitude, taskType, coalitionStr)
+local function RouteHeloDrop(group, targetCoord, speed, altitude, taskType, coalitionStr, route)
 
     local startCoord = group:GetCoordinate()
     local cruiseAGL = 150  -- meters AGL
     local RADIO = COORDINATE.WaypointAltType.RADIO
 
     local wp = {}
-    wp[1] = atAGL(startCoord, 0):WaypointAirTurningPoint(RADIO, speed)
-    wp[2] = atAGL(startCoord, cruiseAGL):WaypointAirTurningPoint(RADIO, speed)
-    wp[3] = atAGL(targetCoord, cruiseAGL):WaypointAirTurningPoint(RADIO, speed)
-    wp[4] = atAGL(targetCoord, 0):WaypointAir(
-        RADIO, COORDINATE.WaypointType.Land, COORDINATE.WaypointAction.Landing, speed * 0.5)
+    table.insert(wp, atAGL(startCoord, 0):WaypointAirTurningPoint(RADIO, speed))
+    table.insert(wp, atAGL(startCoord, cruiseAGL):WaypointAirTurningPoint(RADIO, speed))
+    for _, c in ipairs(viaCoords(route)) do
+        table.insert(wp, atAGL(c, cruiseAGL):WaypointAirTurningPoint(RADIO, speed))
+    end
+    table.insert(wp, atAGL(targetCoord, cruiseAGL):WaypointAirTurningPoint(RADIO, speed))
+    table.insert(wp, atAGL(targetCoord, 0):WaypointAir(
+        RADIO, COORDINATE.WaypointType.Land, COORDINATE.WaypointAction.Landing, speed * 0.5))
     group:Route(wp)
     
     -- Esperamos pacientemente el evento de aterrizaje
@@ -3705,7 +3717,8 @@ local function SpawnAndTask(action, spawnTemplate, spawnAirbase, coalitionStr, p
                 reference_entity = action.reference_entity,
                 route_via = action.route_via,
                 cap = action.cap,
-                supply_for = action.supply_for
+                supply_for = action.supply_for,
+                route = action.route
             }
         }
 
@@ -3775,9 +3788,9 @@ local function SpawnAndTask(action, spawnTemplate, spawnAirbase, coalitionStr, p
                 combatMission = missionStrike(targetCoord, action.reference_entity, groupName, coalitionStr, action.target_name)
             elseif taskType == "TRANSPORT_TROOPS" or taskType == "TRANSPORT_LOGISTICS" then
                 if isHelo then
-                    RouteHeloDrop(NewGroup, targetCoord, 180, 3000, taskType, coalitionStr)
+                    RouteHeloDrop(NewGroup, targetCoord, 180, 3000, taskType, coalitionStr, action.route)
                 else
-                    RouteAirplaneDrop(NewGroup, targetCoord, 250, 15000, taskType, coalitionStr)
+                    RouteAirplaneDrop(NewGroup, targetCoord, 250, 15000, taskType, coalitionStr, action.route)
                 end
             end
 			
@@ -4528,8 +4541,8 @@ function ProcessAIOrders(actions, coalitionStr)
                                 elseif task == "SEAD" then combatMission = missionSEAD(zoneName, targetCoord, FlightGroup)
                                 elseif task == "STRIKE" then combatMission = missionStrike(targetCoord, pData.orders.reference_entity, groupName, coalStr, pData.orders.target_name)
                                 elseif task == "TRANSPORT_TROOPS" or task == "TRANSPORT_LOGISTICS" then
-                                    if category == "Helo" then RouteHeloDrop(NewGroup, targetCoord, 120, 3000, task, coalStr)
-                                    else RouteAirplaneDrop(NewGroup, targetCoord, 250, 15000, task, coalStr) end
+                                    if category == "Helo" then RouteHeloDrop(NewGroup, targetCoord, 120, 3000, task, coalStr, pData.orders.route)
+                                    else RouteAirplaneDrop(NewGroup, targetCoord, 250, 15000, task, coalStr, pData.orders.route) end
                                 end
                                 
                                 if combatMission then
@@ -4629,7 +4642,9 @@ function ProcessAIOrders(actions, coalitionStr)
                                 target_name = action.target_name,
                                 reference_entity = action.reference_entity,
                                 route_via = action.route_via,
-                                cap = action.cap
+                                cap = action.cap,
+                                supply_for = action.supply_for,
+                                route = action.route
                             }
                         end
                         
@@ -4656,9 +4671,9 @@ function ProcessAIOrders(actions, coalitionStr)
                                 combatMission = missionStrike(targetCoord, action.reference_entity, action.group_name, coalitionStr, action.target_name)
 							elseif taskType == "TRANSPORT_TROOPS" or taskType == "TRANSPORT_LOGISTICS" then
 								if unitCategory == "Helo" then
-									RouteHeloDrop(ExistingGroup, targetCoord, 120, 3000, taskType, coalitionStr)
+									RouteHeloDrop(ExistingGroup, targetCoord, 120, 3000, taskType, coalitionStr, action.route)
 								else
-									RouteAirplaneDrop(ExistingGroup, targetCoord, 250, 15000, taskType, coalitionStr)
+									RouteAirplaneDrop(ExistingGroup, targetCoord, 250, 15000, taskType, coalitionStr, action.route)
 								end
 							end
 							

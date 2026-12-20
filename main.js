@@ -102,6 +102,28 @@ function startPlanLoop() {
     }, 5000);
 }
 
+const NAVAID_TYPES = new Set(['VOR', 'VORTAC', 'VOR_DME', 'TACAN', 'DME', 'RSBN', 'AIRPORT_TACAN']);
+
+// Navaids usable as route waypoints (the ILS / homer / glideslope entries are airfield approach aids)
+function loadNavaids(theatreName) {
+    if (!theatreName) return [];
+    const file = path.join(getBeaconsFolderPath(), `${path.basename(theatreName)}.json`);
+    try {
+        const out = [];
+        for (const b of JSON.parse(fs.readFileSync(file, 'utf8'))) {
+            if (!NAVAID_TYPES.has(b.type) || !Number.isFinite(b.lat) || !Number.isFinite(b.lon)) continue;
+            // same station published as DME + TACAN / VORTAC
+            if (out.some(o => Math.abs(o.lat - b.lat) < 0.03 && Math.abs(o.lon - b.lon) < 0.03)) continue;
+            out.push({ name: b.name, callsign: b.callsign, type: b.type, lat: b.lat, lon: b.lon });
+        }
+        logger.info(`[routes] ${out.length} navaids loaded for ${theatreName}`);
+        return out;
+    } catch (err) {
+        logger.warn(`[routes] no navaids for ${theatreName}: ${err.message}`);
+        return [];
+    }
+}
+
 // Goals management
 const GoalManager = require('./utils/goalManager.js');
 const goalManager = new GoalManager({
@@ -311,7 +333,7 @@ function routeDCSMessage(msg) {
 	if (msg.type === "INIT") {
         const incomingMission = msg.data.mission_name;
         const currentTheatre = msg.data.theatre;
-        state.theatre = { borders: { red: null, blue: null }, airbases: [], sectors: { red: [], blue: [] } };
+        state.theatre = { borders: { red: null, blue: null }, airbases: [], sectors: { red: [], blue: [] }, navaids: loadNavaids(currentTheatre) };
         state.red.sectorStatus = null;
         state.blue.sectorStatus = null;
         

@@ -46,7 +46,8 @@ module.exports = async function runCommanderCycle(side, d) {
             userContext: forces.instructions,
             unitProfiles: state.unitProfiles,
             reservedGroups: d.plan ? d.plan.reservedGroups(side) : null,
-            logistics: d.logistics ? d.logistics.forSide(side) : null
+            logistics: d.logistics ? d.logistics.forSide(side) : null,
+            navaids: state.theatre ? state.theatre.navaids : []
         });
     } catch (err) {
         ui(`Commander of ${forces.coalition} error: ${err.message}`, 'error');
