@@ -1695,6 +1695,68 @@ SCHEDULER:New(nil, function()
 end, {}, 35, SCHEDULER_ISR_FREQ_BLUE)
 
 -- ======================================================================
+-- MISSIONS MENU (shared by CSAR, logistics and HQ tasking)
+-- One "Missions" root per player group. One active mission per group.
+-- ======================================================================
+AEM_Menu = { root = {}, dyn = {}, builders = {}, pending = false }
+
+function AEM_Menu.getRoot(gid)
+    AEM_Menu.root[gid] = AEM_Menu.root[gid] or missionCommands.addSubMenuForGroup(gid, "Missions")
+    return AEM_Menu.root[gid]
+end
+
+-- the live human unit of a group (nil if none)
+function AEM_Menu.playerUnit(gname)
+    local found
+    pcall(function()
+        for _, u in pairs(Group.getByName(gname):getUnits()) do
+            if not found and u:isExist() and u:getLife() > 0 and u:getPlayerName() then found = u end
+        end
+    end)
+    return found
+end
+
+-- reason why the group cannot take another mission, or nil. A CSAR pickup is allowed on an HQ CSAR task.
+function AEM_Menu.busy(gname, forCsar)
+    local task = AEM_PlayerTasks and AEM_PlayerTasks[gname]
+    if task and not (forCsar and task.task == "CSAR") then return "you already have an HQ task (" .. task.task .. ")" end
+    for _, a in pairs(AEM_LogBoard and AEM_LogBoard.active or {}) do
+        if a.gname == gname then return "you already have a logistics mission" end
+    end
+    return nil
+end
+
+local function rebuildAll()
+    AEM_Menu.pending = false
+    for side, num in pairs({ red = coalition.side.RED, blue = coalition.side.BLUE }) do
+        for _, u in pairs(coalition.getPlayers(num) or {}) do
+            pcall(function()
+                local grp = u:getGroup()
+                local gid, gname = grp:getID(), grp:getName()
+                for _, path in ipairs(AEM_Menu.dyn[gid] or {}) do missionCommands.removeItemForGroup(gid, path) end
+                AEM_Menu.dyn[gid] = {}
+                for _, build in ipairs(AEM_Menu.builders) do build(side, gid, gname, AEM_Menu.dyn[gid]) end
+            end)
+        end
+    end
+end
+
+-- deferred: menu items must not be removed from inside their own callback
+function AEM_Menu.refresh()
+    if AEM_Menu.pending then return end
+    AEM_Menu.pending = true
+    timer.scheduleFunction(function() rebuildAll() return nil end, nil, timer.getTime() + 0.5)
+end
+
+local AEM_MenuBirth = {}
+function AEM_MenuBirth:onEvent(event)
+    if event.id == world.event.S_EVENT_BIRTH then
+        pcall(function() if event.initiator:getPlayerName() then AEM_Menu.refresh() end end)
+    end
+end
+world.addEventHandler(AEM_MenuBirth)
+
+-- ======================================================================
 -- CSAR
 --
 -- Logic related to csar mission
@@ -1702,8 +1764,9 @@ end, {}, 35, SCHEDULER_ISR_FREQ_BLUE)
 
 if MODULE_CSAR then	-- activate module CSAR
 
-	menuCSARblue = nil
-	menuCSARred = nil
+	local csarList = { red = {}, blue = {} }
+	local rescueTimers = {}
+
 	
 	local function launchFlare(unitFlaring) unitFlaring:FlareRed() end
 
@@ -1716,12 +1779,18 @@ if MODULE_CSAR then	-- activate module CSAR
 		end
 	end
 
-	local function attemptRescue(rescuedGroup, menuPathFlare, menuPathRescue, rescueCoalitionStr)
-		local playerDCSUnit = world.getPlayer()
+	local function attemptRescue(rescuedGroup, gid, gname, rescueCoalitionStr)
+		local why = AEM_Menu.busy(gname, true)
+		if why then trigger.action.outTextForGroup(gid, "HQ: cannot attempt rescue, " .. why .. ".", 10) return end
+		local name = rescuedGroup:GetName()
+		if not csarList[rescueCoalitionStr][name] then return end
+		local playerDCSUnit = AEM_Menu.playerUnit(gname)
 		if playerDCSUnit then
+			if rescueTimers[gname] then rescueTimers[gname]:Stop() end
 			local playerMooseUnit = UNIT:Find(playerDCSUnit)
 			local timeInZone = 0
 			local rescueTimer = TIMER:New(function(self)
+				if not (playerDCSUnit:isExist() and csarList[rescueCoalitionStr][name]) then self:Stop() return end
 				local dist3D = playerMooseUnit:GetCoordinate():Get3DDistance(rescuedGroup:GetCoordinate())
 				local speedKMH = playerMooseUnit:GetVelocityKMH()
 				if dist3D <= 50 and speedKMH <= 10 then
@@ -1730,11 +1799,9 @@ if MODULE_CSAR then	-- activate module CSAR
 					if timeInZone >= 10 then
 						messageToAll("Pilot successfully rescued! Get them back to base.", 10)
                         
-                        -- Delete all CSAR menu items for the coalition that performed the rescue
-                        local dcsCoalition = rescueCoalitionStr == "red" and coalition.side.RED or coalition.side.BLUE
-                        if menuPathFlare ~= nil then missionCommands.removeItemForCoalition(dcsCoalition, menuPathFlare) end
-						if menuPathRescue ~= nil then missionCommands.removeItemForCoalition(dcsCoalition, menuPathRescue) end
-						
+						csarList[rescueCoalitionStr][name] = nil
+						AEM_Menu.refresh()
+
 						-- Send "Rescued" event to Node.js
 						PushEvent(rescueCoalitionStr, {
 							type = "rescued",
@@ -1752,6 +1819,7 @@ if MODULE_CSAR then	-- activate module CSAR
 					end
 				end
 			end)
+			rescueTimers[gname] = rescueTimer
 			rescueTimer:Start(1, 1)
 		end
 	end
@@ -1766,17 +1834,10 @@ if MODULE_CSAR then	-- activate module CSAR
 		local approxCoords = unitCoord:ToStringLLDDM()
 		local limitedCoords = string.gsub(approxCoords, "%.%d+", "")
 		
-		local dcsCoalition = coalStr == "red" and coalition.side.RED or coalition.side.BLUE
-		local menuCSAR = coalStr == "red" and menuCSARred or menuCSARblue
-
-		if menuCSAR == nil then
-			menuCSAR = missionCommands.addSubMenuForCoalition(dcsCoalition, "CSAR", nil)
-			if coalStr == "red" then menuCSARred = menuCSAR else menuCSARblue = menuCSAR end
-		end
-
-        local f10CommandPathFlare = missionCommands.addCommandForCoalition(dcsCoalition, limitedCoords.." / FM "..string.format("%.2f", freq)..": Launch flare", menuCSAR, function() launchFlare(_unit) end, nil)
-		local f10CommandPath = nil
-		f10CommandPath = missionCommands.addCommandForCoalition(dcsCoalition, limitedCoords.." / FM "..string.format("%.2f", freq)..": Attempt rescue", menuCSAR, function() attemptRescue(SpawnGroup, f10CommandPathFlare, f10CommandPathRescue, coalStr) end, nil)
+		csarList[coalStr][SpawnGroup:GetName()] = {
+			label = limitedCoords .. " / FM " .. string.format("%.2f", freq), group = SpawnGroup, unit = _unit
+		}
+		AEM_Menu.refresh()
 
 		-- Notify Node.js that the pilot is on the ground
 		PushEvent(coalStr, {
@@ -1788,6 +1849,16 @@ if MODULE_CSAR then	-- activate module CSAR
 			lon = lon
 		})
 	end
+
+	table.insert(AEM_Menu.builders, function(side, gid, gname, paths)
+		if not next(csarList[side]) then return end
+		local root = missionCommands.addSubMenuForGroup(gid, "CSAR", AEM_Menu.getRoot(gid))
+		table.insert(paths, root)
+		for _, p in pairs(csarList[side]) do
+			missionCommands.addCommandForGroup(gid, p.label .. ": Launch flare", root, function() launchFlare(p.unit) end)
+			missionCommands.addCommandForGroup(gid, p.label .. ": Attempt rescue", root, function() attemptRescue(p.group, gid, gname, side) end)
+		end
+	end)
 
 	BLUE_LIFE_RAFT = SPAWN:New(BLUE_RAFT):InitLimit(100, 100):OnSpawnGroup(function(grp) InitializeDownedPilot(grp, "blue") end)
 	BLUE_DOWNED_PILOT = SPAWN:New(BLUE_PILOT):InitLimit(100, 100):OnSpawnGroup(function(grp) InitializeDownedPilot(grp, "blue") end)
@@ -3436,7 +3507,7 @@ end, {}, 30, 15)
 -- PLACE this block after the SUPPLY DELIVERIES scheduler (it needs PushEvent, FlushEvents and AEM_NextMarkId).
 -- ======================================================================
 
-AEM_LogBoard = AEM_LogBoard or { open = { red = {}, blue = {} }, active = {}, menu = {} }
+AEM_LogBoard = AEM_LogBoard or { open = { red = {}, blue = {} }, active = {} }
 
 local LOG_RADIUS_M  = 3000   -- the pilot must be this close to the base point to load / unload
 local LOG_MAX_SPEED = 2      -- m/s: "stopped"
@@ -3453,12 +3524,6 @@ local function logSideNum(side) return (side == "red") and coalition.side.RED or
 
 local function logSay(side, text, t)
     trigger.action.outTextForCoalition(logSideNum(side), text, t or 12)
-end
-
-local function logPlayerUnit(side)
-    local u = world.getPlayer()
-    if u and u:isExist() and u:getLife() > 0 and u:getCoalition() == logSideNum(side) then return u end
-    return nil
 end
 
 local function logUnitCoord(unit) return COORDINATE:NewFromVec3(unit:getPoint()) end
@@ -3495,40 +3560,29 @@ end
 
 local logShowBriefing, logLoad, logUnload, logEnd, logAccept
 
-local function logRebuildMenu(side)
-    local b, n = AEM_LogBoard, logSideNum(side)
-    if b.menu[side] then
-        pcall(missionCommands.removeItemForCoalition, n, b.menu[side])
-        b.menu[side] = nil
-    end
-    local act, list = b.active[side], b.open[side]
-    if not act and #list == 0 then return end
-
-    local root = missionCommands.addSubMenuForCoalition(n, "Logistics", nil)
-    b.menu[side] = root
-
+table.insert(AEM_Menu.builders, function(side, gid, gname, paths)
+    local act, list = AEM_LogBoard.active[side], AEM_LogBoard.open[side]
     if act then
+        if act.gname ~= gname then return end       -- only the owner sees the running mission
         local m = act.mission
-        local sub = missionCommands.addSubMenuForCoalition(n, string.format("ACTIVE: %s -> %s", m.origin.name, m.dest.name), root)
-        missionCommands.addCommandForCoalition(n, "Briefing / status", sub, function() logShowBriefing(side) end)
-        missionCommands.addCommandForCoalition(n, logWords(m).load, sub, function() logLoad(side) end)
-        missionCommands.addCommandForCoalition(n, logWords(m).unload, sub, function() logUnload(side) end)
-        local ab = missionCommands.addSubMenuForCoalition(n, "Abort mission...", sub)
-        missionCommands.addCommandForCoalition(n, "CONFIRM abort", ab, function() logEnd(side, "aborted") end)
-    else
+        local sub = missionCommands.addSubMenuForGroup(gid, string.format("ACTIVE: %s -> %s", m.origin.name, m.dest.name), AEM_Menu.getRoot(gid))
+        table.insert(paths, sub)
+        missionCommands.addCommandForGroup(gid, "Briefing / status", sub, function() logShowBriefing(side) end)
+        missionCommands.addCommandForGroup(gid, logWords(m).load, sub, function() logLoad(side) end)
+        missionCommands.addCommandForGroup(gid, logWords(m).unload, sub, function() logUnload(side) end)
+        local ab = missionCommands.addSubMenuForGroup(gid, "Abort mission...", sub)
+        missionCommands.addCommandForGroup(gid, "CONFIRM abort", ab, function() logEnd(side, "aborted") end)
+    elseif #list > 0 then
+        local root = missionCommands.addSubMenuForGroup(gid, "Logistics", AEM_Menu.getRoot(gid))
+        table.insert(paths, root)
         for _, m in ipairs(list) do
             local id = m.id
-            missionCommands.addCommandForCoalition(n,
+            missionCommands.addCommandForGroup(gid,
                 string.format("Accept: [%s] %s -> %s (%s, %d km)", m.title or "Cargo", m.origin.name, m.dest.name, m.reward or "", math.floor(m.distance_km or 0)),
-                root, function() logAccept(side, id) end)
+                root, function() logAccept(side, id, gname) end)
         end
     end
-end
-
--- Menu items cannot be removed safely from inside their own callback: rebuild a moment later
-local function logRebuildLater(side)
-    timer.scheduleFunction(function() logRebuildMenu(side) return nil end, nil, timer.getTime() + 0.5)
-end
+end)
 
 logShowBriefing = function(side, prefix)
     local a = AEM_LogBoard.active[side]
@@ -3540,11 +3594,11 @@ logShowBriefing = function(side, prefix)
     if prefix then table.insert(lines, prefix) end
     table.insert(lines, string.format("HQ LOGISTICS [%s]: %s -> %s (%s)", m.title or "Cargo", m.origin.name, m.dest.name, m.reward or ""))
     if a.loaded then
-        table.insert(lines, string.format("%s. Fly to %s, land, stop and use F10 > Logistics > ACTIVE > %s.",
+        table.insert(lines, string.format("%s. Fly to %s, land, stop and use F10 > Missions > ACTIVE > %s.",
             string.upper(string.sub(w.loaded, 1, 1)) .. string.sub(w.loaded, 2), m.dest.name, w.unload))
         if m.type == "VIP" then table.insert(lines, "Losing the aircraft with the VIP on board will raise tension.") end
     else
-        table.insert(lines, "Land at " .. m.origin.name .. ", stop and use F10 > Logistics > ACTIVE > " .. w.load .. ".")
+        table.insert(lines, "Land at " .. m.origin.name .. ", stop and use F10 > Missions > ACTIVE > " .. w.load .. ".")
     end
     table.insert(lines, "Next stop: " .. target.name .. "  " .. logPtCoord(target):ToStringLLDDM())
     pcall(function()
@@ -3556,11 +3610,13 @@ logShowBriefing = function(side, prefix)
     logSay(side, table.concat(lines, "\n"), 25)
 end
 
-logAccept = function(side, id)
+logAccept = function(side, id, gname)
     local b = AEM_LogBoard
     if b.active[side] then logSay(side, "HQ: you already have an active logistics mission.", 8) return end
-    local unit = logPlayerUnit(side)
-    if not unit then logSay(side, "HQ: no pilot in the air or on the ground to take it.", 8) return end
+    local unit = AEM_Menu.playerUnit(gname)
+    if not unit then return end
+    local busy = AEM_Menu.busy(gname)
+    if busy then trigger.action.outTextForGroup(unit:getGroup():getID(), "HQ: " .. busy .. ".", 8) return end
 
     local mission
     for i, m in ipairs(b.open[side]) do
@@ -3568,7 +3624,7 @@ logAccept = function(side, id)
     end
     if not mission then
         logSay(side, "HQ: that mission is no longer available.", 8)
-        logRebuildLater(side)
+        AEM_Menu.refresh()
         return
     end
 
@@ -3579,13 +3635,14 @@ logAccept = function(side, id)
         deadline = timer.getTime() + (mission.active_minutes or 60) * 60
     }
     b.active[side] = a
+    if AEM_Menu.passOffers then AEM_Menu.passOffers(a.gid) end
     logMark(a, mission.origin, "Pickup: " .. mission.origin.name, { 0, 0.8, 0.2, 1 })
 
     PushEvent(side, { type = "logistics_accepted", coalition = side, missionId = mission.id,
         groupName = a.gname, playerName = unit:getPlayerName() })
     FlushEvents()
     logShowBriefing(side, "HQ: mission accepted.")
-    logRebuildLater(side)
+    AEM_Menu.refresh()
 end
 
 logLoad = function(side)
@@ -3617,7 +3674,7 @@ logUnload = function(side)
         airbase = a.mission.dest.name, groupName = a.gname })
     FlushEvents()
     logSay(side, "HQ: " .. (a.mission.title or "Cargo") .. " delivered to " .. a.mission.dest.name .. ". Well done.", 12)
-    logRebuildLater(side)
+    AEM_Menu.refresh()
 end
 
 -- result: "aborted" | "lost" | "timeout"
@@ -3630,7 +3687,7 @@ logEnd = function(side, result)
     PushEvent(side, { type = "logistics_ended", coalition = side, missionId = a.mission.id, result = result, loaded = a.loaded })
     FlushEvents()
     logSay(side, "HQ: logistics mission closed (" .. result .. ").", 10)
-    logRebuildLater(side)
+    AEM_Menu.refresh()
 end
 
 -- Called by ProcessAIOrders with the full list of open missions of a side (replaces the previous list)
@@ -3644,7 +3701,7 @@ function AEM_LogBoard_SetMissions(side, missions)
         if not (act and act.mission.id == m.id) then table.insert(list, m) end   -- the accepted one may still be in Node's list
     end
     b.open[side] = list
-    logRebuildMenu(side)
+    AEM_Menu.refresh()
 end
 
 -- Watchdog: the pilot died or the time ran out
@@ -3908,7 +3965,7 @@ local function GetEligiblePlayers(coalitionStr)
             local grp, desc = u:getGroup(), u:getDesc()
             if not (grp and desc) then return nil end
             local gid, gname = grp:getID(), grp:getName()
-            if seen[gname] or AEM_PlayerTasks[gname] then return nil end
+            if seen[gname] or AEM_Menu.busy(gname) then return nil end
             local gm = AEM_GroupOfferMenu[gid]
             if gm and gm.count >= PLAYER_TASK_MAX_PENDING then return nil end
             seen[gname] = true
@@ -3940,7 +3997,7 @@ local function BuildBriefing(action, coalitionStr, timeout)
     end
     if action.rationale and action.rationale ~= "" then table.insert(lines, "Reason: " .. action.rationale) end
     if timeout then
-        table.insert(lines, string.format("F10 > HQ tasking: Accept or Reject. No answer in %ds = AI flies it.", timeout))
+        table.insert(lines, string.format("F10 > Missions > HQ tasking: Accept or Reject. No answer in %ds = AI flies it.", timeout))
     end
     return table.concat(lines, "\n")
 end
@@ -4072,7 +4129,7 @@ local function BuildSummary(offer)
     local a = offer.action
     local n = a.unit_count or #(a.unit_names or {})
     return string.format(
-        "HQ TASKING #%d: %s -> %s (%d x %s)\nF10 > HQ tasking > #%d: ACCEPT / See details / REJECT.\nNo answer = AI flies it.",
+        "HQ TASKING #%d: %s -> %s (%d x %s)\nF10 > Missions > HQ tasking > #%d: ACCEPT / See details / REJECT.\nNo answer = AI flies it.",
         offer.seq, a.task, a.target_name or "area", n, tostring(a.unit_type), offer.seq)
 end
 
@@ -4149,7 +4206,7 @@ local function BuildDetails(offer, p)
     end
 
     add("")
-    add(string.format("Answer within %ds: F10 > HQ tasking > #%d. Accepting marks the target on the F10 map; you can abort later.",
+    add(string.format("Answer within %ds: F10 > Missions > HQ tasking > #%d. Accepting marks the target on the F10 map; you can abort later.",
         math.max(0, math.floor(offer.deadline - timer.getTime())), offer.seq))
     return table.concat(out, "\n")
 end
@@ -4213,10 +4270,31 @@ local function FallbackToAI(offer, state)
     offer.execute(offer.action, offer.coalitionStr)      -- same path as before: consumes statics and spawns
 end
 
+local function PassPendingOffers(gid, rec, baseKey)
+    local passed = 0
+    for _, o in pairs(AEM_OpenOffers) do
+        if not o.resolved and o.menus[gid] then
+            RemoveOfferMenu(o, gid)
+            o.groupIds[gid] = nil
+            o.pending = o.pending - 1
+            passed = passed + 1
+            if o.pending <= 0 then
+                if rec and rec.pkgKey and o.baseKey == baseKey then o.action.join_package = rec.pkgKey end
+                FallbackToAI(o, "declined")
+            end
+        end
+    end
+    if passed > 0 then
+        trigger.action.outTextForGroup(gid, string.format("HQ: your other %d pending tasking(s) were passed on.", passed), 10)
+    end
+end
+AEM_Menu.passOffers = PassPendingOffers
+
 local function AcceptOffer(offer, p)
     if offer.resolved then return end
-    if AEM_PlayerTasks[p.gname] then
-        trigger.action.outTextForGroup(p.gid, "HQ: you already have an active task. Abort it first.", 8)
+    local busy = AEM_Menu.busy(p.gname)
+    if busy then
+        trigger.action.outTextForGroup(p.gid, "HQ: " .. busy .. ". Finish or abort it first.", 8)
         return
     end
 
@@ -4244,7 +4322,7 @@ local function AcceptOffer(offer, p)
     JoinHumanToPackage(offer, rec, p, companions)
 
     -- F10: briefing / package status, and abort (with confirmation)
-    local root = missionCommands.addSubMenuForGroup(p.gid, string.format("HQ task: %s -> %s", a.task, a.target_name or "area"))
+    local root = missionCommands.addSubMenuForGroup(p.gid, string.format("HQ task: %s -> %s", a.task, a.target_name or "area"), AEM_Menu.getRoot(p.gid))
     missionCommands.addCommandForGroup(p.gid, "Briefing / package status", root, function() ShowTaskStatus(rec) end)
     local abortMenu = missionCommands.addSubMenuForGroup(p.gid, "Abort task...", root)
     missionCommands.addCommandForGroup(p.gid, "CONFIRM abort", abortMenu, function() AbortPlayerTask(rec) end)
@@ -4263,23 +4341,7 @@ local function AcceptOffer(offer, p)
     FlushEvents()
     WatchPlayerTask(rec)
 
-    local passed = 0
-    for _, o in pairs(AEM_OpenOffers) do
-        if not o.resolved and o.menus[p.gid] then
-            RemoveOfferMenu(o, p.gid)
-            o.groupIds[p.gid] = nil
-            o.pending = o.pending - 1
-            passed = passed + 1
-            if o.pending <= 0 then
-                if rec.pkgKey and o.baseKey == offer.baseKey then o.action.join_package = rec.pkgKey end
-                FallbackToAI(o, "declined")
-            end
-        end
-    end
-    if passed > 0 then
-        trigger.action.outTextForGroup(p.gid, string.format("HQ: your other %d pending tasking(s) were passed on.", passed), 10)
-    end
-
+    PassPendingOffers(p.gid, rec, offer.baseKey)
 end
 
 local function RejectOffer(offer, p)
@@ -4304,14 +4366,14 @@ local function ShowPendingSummary(gid)
         table.insert(lines, string.format("#%d %s -> %s (%ds left)", o.seq, o.action.task,
             o.action.target_name or "area", math.max(0, math.floor(o.deadline - now))))
     end
-    table.insert(lines, "F10 > HQ tasking > #n for ACCEPT / See details / REJECT.")
+    table.insert(lines, "F10 > Missions > HQ tasking > #n for ACCEPT / See details / REJECT.")
     trigger.action.outTextForGroup(gid, table.concat(lines, "\n"), 20)
 end
 
 local function GetGroupOfferRoot(p)
     local gm = AEM_GroupOfferMenu[p.gid]
     if not gm then
-        gm = { count = 0, path = missionCommands.addSubMenuForGroup(p.gid, "HQ tasking") }
+        gm = { count = 0, path = missionCommands.addSubMenuForGroup(p.gid, "HQ tasking", AEM_Menu.getRoot(p.gid)) }
         AEM_GroupOfferMenu[p.gid] = gm
         missionCommands.addCommandForGroup(p.gid, "Summary of all pending taskings", gm.path,
             function() ShowPendingSummary(p.gid) end)
