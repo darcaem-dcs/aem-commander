@@ -406,6 +406,7 @@ end
 
 HOST_PORT = 49080
 AEM_GroupPersistence = {}
+AEM_IntruderNames = {}
 
 -- ======================================================================
 -- Log
@@ -690,6 +691,8 @@ function AEM_DeathHandler:onEvent(event)
             end
 
         end)
+
+        if targetGroupName and AEM_IntruderNames[targetGroupName] then return end
 
         if targetUnitName and coalStr then
             env.info("AEM Commander: unit destroyed -> " .. tostring(targetUnitName))
@@ -1378,7 +1381,7 @@ local function GetActiveForcesData(ActiveSet)
         local groupName = group:GetName()
         local firstUnit = group:GetFirstUnitAlive()
         
-        if firstUnit then
+        if firstUnit and not AEM_IntruderNames[groupName] then
             local unitType = firstUnit:GetTypeName()
             local category = "Unknown"
             
@@ -1615,7 +1618,8 @@ local function ProcessIntelData(intelObject, detectorSide, targetSide, timeNow)
             unit_type = firstUnit and firstUnit:GetTypeName() or ""
         }
         
-        table.insert(jsonArray, contactData)
+        local grp = firstUnit and firstUnit:GetGroup()
+        if not (grp and AEM_IntruderNames[grp:GetName()]) then table.insert(jsonArray, contactData) end
     end
     
     return jsonArray
@@ -1755,6 +1759,133 @@ function AEM_MenuBirth:onEvent(event)
     end
 end
 world.addEventHandler(AEM_MenuBirth)
+
+-- ======================================================================
+-- INTRUDER MISSIONS (spawned by the Node EnemyMissionDirector)
+-- ======================================================================
+local AEM_Intruder = nil
+
+local function intruderRoute(group, pts, m)
+    local wp = {}
+    for _, p in ipairs(pts) do
+        local c = COORDINATE:NewFromLLDD(p.lat, p.lon)
+        c:SetAltitude(m.altFt * 0.3048)
+        table.insert(wp, c:WaypointAirTurningPoint(COORDINATE.WaypointAltType.BARO, m.speedKts * 1.852))
+    end
+    group:Route(wp)
+end
+
+local function intruderEnd(result)
+    local s = AEM_Intruder
+    if not s then return end
+    AEM_Intruder = nil
+    if s.menu then missionCommands.removeItemForCoalition(s.num, s.menu) end
+    PushEvent(s.side, { type = "intruder_ended", coalition = s.side, missionId = s.m.id, result = result })
+    FlushEvents()
+    trigger.action.outTextForCoalition(s.num, "HQ: unidentified contact closed (" .. result .. ").", 15)
+    local g = s.group
+    if g and g:IsAlive() then
+        -- a border run keeps its path (never cuts across the border); an incursion goes home
+        if s.m.kind == "incursion" then intruderRoute(g, { s.m.route[1] }, s.m) end
+        timer.scheduleFunction(function() if g:IsAlive() then g:Destroy() end return nil end, nil, timer.getTime() + 600)
+    end
+end
+
+-- nearest player of the side: horizontal and vertical separation in metres
+local function intruderNearest(s)
+    local best, dv, name
+    local b = s.group:GetFirstUnitAlive():GetVec3()
+    for _, u in pairs(coalition.getPlayers(s.num) or {}) do
+        if u:isExist() then
+            local p = u:getPoint()
+            local d = math.sqrt((p.x - b.x) ^ 2 + (p.z - b.z) ^ 2)
+            if not best or d < best then best, dv, name = d, math.abs(p.y - b.y), u:getName() end
+        end
+    end
+    return best, dv, name
+end
+
+local function intruderVector()
+    local s = AEM_Intruder
+    if not (s and s.group and s.group:IsAlive()) then return end
+    local c = s.group:GetCoordinate()
+    for _, u in pairs(coalition.getPlayers(s.num) or {}) do
+        local me = COORDINATE:NewFromVec3(u:getPoint())
+        trigger.action.outTextForGroup(u:getGroup():getID(), string.format("HQ: contact %03d / %d NM, %d ft",
+            math.floor(me:HeadingTo(c)), math.floor(UTILS.MetersToNM(me:Get2DDistance(c))), math.floor(c.y * 3.28084)), 15)
+    end
+end
+
+local function intruderWarn()
+    local s = AEM_Intruder
+    if not (s and s.group and s.group:IsAlive()) then return end
+    local d = intruderNearest(s)
+    if not d or d > 1852 then
+        trigger.action.outTextForCoalition(s.num, "Close to within 1 NM before calling on guard.", 10)
+        return
+    end
+    s.warned = true
+    trigger.action.outTextForCoalition(s.num, "GUARD: unidentified aircraft, you are being intercepted. Turn away now.", 10)
+end
+
+local function intruderTick()
+    local s = AEM_Intruder
+    if not s or not s.group then return end
+    if not s.group:IsAlive() then intruderEnd("shot_down") return end
+    local d, dv = intruderNearest(s)
+    if d and d <= 1852 and dv <= 300 then
+        s.escort = s.escort + 5
+        if s.escort == 5 then trigger.action.outTextForCoalition(s.num, "HQ: you are on the contact. Keep shadowing.", 10) end
+    end
+    if s.m.kind == "border" then
+        if s.escort >= 180 then intruderEnd("escorted") return end
+    elseif s.escort >= 60 and (s.warned or (s.m.complies and s.escort >= 90)) then
+        intruderEnd("escorted") return
+    end
+    local last = s.m.route[#s.m.route]
+    if s.group:GetCoordinate():Get2DDistance(COORDINATE:NewFromLLDD(last.lat, last.lon)) < 8000 then
+        intruderEnd(s.m.kind == "incursion" and "breach" or "ignored")
+    end
+end
+
+SCHEDULER:New(nil, function()
+    local ok, err = pcall(intruderTick)
+    if not ok then env.info("AEM intruder error: " .. tostring(err)) end
+end, {}, 10, 5)
+
+function AEM_Intruder_Spawn(side, m)
+    if AEM_Intruder then return end
+    local num = (side == "red") and coalition.side.RED or coalition.side.BLUE
+    local tpl = QRA_BOGEY_TEMPLATE
+    if side == "red" then tpl = string.gsub(tpl, "RED", "BLUE") end
+    AEM_Intruder = { side = side, num = num, m = m, escort = 0 }
+    if not next(coalition.getPlayers(num) or {}) then intruderEnd("no_player") return end
+    if not GROUP:FindByName(tpl) then
+        env.info("AEM intruder: missing template " .. tpl)
+        intruderEnd("no_template")
+        return
+    end
+    local spawn = AEM_Spawners["INTRUDER " .. tpl] or SPAWN:NewWithAlias(tpl, "AEM_INTRUDER " .. side)
+    AEM_Spawners["INTRUDER " .. tpl] = spawn
+    spawn:OnSpawnGroup(function(g)
+        AEM_IntruderNames[g:GetName()] = true
+        g:CommandSetInvisible(true)     -- friendly AI and SAMs leave it to the player
+        g:OptionROEHoldFire()
+        AEM_Intruder.group = g
+        intruderRoute(g, m.route, m)
+        AEM_Intruder.menu = missionCommands.addSubMenuForCoalition(num, "Unidentified contact")
+        missionCommands.addCommandForCoalition(num, "Request vector", AEM_Intruder.menu, intruderVector)
+        missionCommands.addCommandForCoalition(num, "Warn on guard", AEM_Intruder.menu, intruderWarn)
+        trigger.action.outTextForCoalition(num, "HQ: unidentified contact near our airspace. Intercept and shadow. DO NOT FIRE. (F10 > Unidentified contact)", 25)
+    end)
+    local start = COORDINATE:NewFromLLDD(m.route[1].lat, m.route[1].lon)
+    start:SetAltitude(m.altFt * 0.3048)
+    spawn:SpawnFromCoordinate(start)
+end
+
+function AEM_Intruder_Cancel()
+    if AEM_Intruder then intruderEnd("cancelled") end
+end
 
 -- ======================================================================
 -- CSAR
@@ -4645,6 +4776,12 @@ function ProcessAIOrders(actions, coalitionStr)
 
         elseif action.action_type == "goal_config" and action.goals then
             AEM_GoalMonitor_SetConfig(action.goals)
+
+        elseif action.action_type == "intruder_spawn" and action.mission then
+            AEM_Intruder_Spawn(action.side, action.mission)
+
+        elseif action.action_type == "intruder_cancel" then
+            AEM_Intruder_Cancel()
 
         elseif action.action_type == "logistics_board" and action.missions then
             AEM_LogBoard_SetMissions(action.side, action.missions)

@@ -99,6 +99,7 @@ function startPlanLoop() {
         logistics.tick(Date.now());
         ['red', 'blue'].forEach(s => { if (state[s].forces) logistics.sync(s, state[s].forces); });
         logisticsBoard.update(Date.now());
+        enemyMissions.update(Date.now());
     }, 5000);
 }
 
@@ -162,6 +163,22 @@ const logisticsBoard = new LogisticsBoard({
     threat: (side, delta, why) => adjustThreat(side, delta, why),
     ui: (m, t) => { logger.info(`[logistics] ${m}`); if (mainWindow) mainWindow.webContents.send('log-message', m, t); }
 }, { sides: ['red', 'blue'] });   // singleplayer: put only your coalition here, e.g. ['blue']
+
+const EnemyMissionDirector = require('./utils/enemyMissions.js');
+const enemyMissions = new EnemyMissionDirector({
+    send: (side, action) => sendOrdersToDCS(side.toUpperCase(), [action]),
+    threat: (side, delta, why) => adjustThreat(side, delta, why),
+    ui: (m, t) => { logger.info(`[intruder] ${m}`); if (mainWindow) mainWindow.webContents.send('log-message', m, t); },
+    context: side => {
+        const s = state[side], border = state.theatre.borders[side];
+        if (!s.forces || !border || border.length < 3) return null;
+        return {
+            border, enemyBorder: state.theatre.borders[side === 'red' ? 'blue' : 'red'],
+            airbases: state.theatre.airbases,
+            war: String(s.postureLevel || '').startsWith('RED') || (s.eventThreatBonus || 0) >= 100
+        };
+    }
+});
 
 function startServer() {
     // Prevent trying to start multiple servers on the same port
@@ -232,6 +249,7 @@ function startServer() {
             goalManager.reset();
             logistics.reset();
             logisticsBoard.reset();
+        enemyMissions.reset();
             activeDeployments = {};
             
             if (mainWindow) {
@@ -264,6 +282,7 @@ function startServer() {
             goalManager.reset();
             logistics.reset();
             logisticsBoard.reset();
+        enemyMissions.reset();
             activeDeployments = {};
             
             if (mainWindow) {
@@ -355,6 +374,7 @@ function routeDCSMessage(msg) {
         goalManager.reset();
         logistics.reset();
         logisticsBoard.reset();
+        enemyMissions.reset();
         const planPath = getPlanPath(incomingMission);
         const planRes = plan.load(planPath);
         const planUi = (m, t) => { logger.info(`[plan] ${m}`); if (mainWindow) mainWindow.webContents.send('log-message', m, t); };
@@ -609,6 +629,7 @@ function routeDCSMessage(msg) {
                     case 'logistics_accepted': logisticsBoard.onAccepted(coal, event); break;
                     case 'logistics_loaded':   logisticsBoard.onLoaded(coal, event); break;
                     case 'logistics_ended':    logisticsBoard.onEnded(coal, event); break;
+                    case 'intruder_ended': enemyMissions.onEnded(coal, event); break;
                     case 'player_sortie':         // a human took off from an airbase
                         logistics.chargePlayerSortie(coal, event.airbase);
                         break;
@@ -893,6 +914,7 @@ ipcMain.handle('stop-monitor', async () => {
     goalManager.reset();
     logistics.reset();
     logisticsBoard.reset();
+        enemyMissions.reset();
     activeDeployments = {};
     groupsToPersist = [];
     missionAbsTime = 0;

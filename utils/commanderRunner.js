@@ -32,6 +32,8 @@ module.exports = async function runCommanderCycle(side, d) {
         return;
     }
 
+    cState.postureLevel = posture.level;
+
     let decision;
     try {
         decision = await engine.decide(side, {
