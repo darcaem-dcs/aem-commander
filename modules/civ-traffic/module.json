@@ -1,0 +1,8 @@
+{
+  "id": "civ-traffic",
+  "name": "Civil Traffic",
+  "version": "1.0.0",
+  "coreApi": "1",
+  "main": "node/index.js",
+  "dataDir": "civ"
+}

@@ -6,6 +6,7 @@ const fs = require('fs');
 
 // Logger
 const logger = require('./utils/log.js');
+const { loadModules } = require('./core/moduleLoader.js');
 
 let mainWindow;
 let processIntervalId = null;
@@ -1078,15 +1079,6 @@ ipcMain.handle('inject-lua-script', async (event, settings) => {
     };
 
     let filesToInject = [];
-    let civData = { templates: [], namesArray: [], count: 0 };
-
-    // Prepare civilian templates and populate the Lua variables
-    if (settings.moduleCiv) {
-        civData = prepareCivAircraftTemplates(settings.civSelection || []);
-        settings.civTemplates = civData.namesArray; // Pass the new generated names into the values script
-        logger.info(`Prepared ${civData.count} civilian aircraft templates for physical injection`);
-    }
-
     // Dependencies
     if (settings.includeMoose) filesToInject.push({ name: "moose.lua", content: readFileSafe("moose.lua") });
     if (settings.includeMist) filesToInject.push({ name: "mist.lua", content: readFileSafe("mist.lua") });
@@ -1148,16 +1140,6 @@ RED_RAFT = "RED LIFE RAFT"
 RED_PILOT = "RED DOWNED PILOT"
 __CSAR_SOS = "${settings.csarSos}"
 
--- Civilian Traffic
-MODULE_CIV_TRAFFIC = ${settings.moduleCiv ? 'true' : 'false'}
-CIV_TEMPLATES = ${toLuaArray(settings.civTemplates)}
-CIV_SELECTION = {${(settings.civSelection || []).map(luaQuote).join(', ')}}
-CIV_ZONE_PREFIX = "${settings.civZone}"
-CIV_INIT_FLIGHTS = ${settings.civInit}
-CIV_MAX_FLIGHTS = ${settings.civMax}
-CIV_MIN_DIST_METERS = ${settings.civMinDistMeters}
-CIV_ALLOWED_AIRBASES = ${toLuaArray(settings.civAirbases)}
-
 -- QRA
 MODULE_QRA = ${settings.moduleQra ? 'true' : 'false'}
 QRA_BOGEY_TEMPLATE = "${settings.qraBogey}"
@@ -1186,6 +1168,11 @@ PLAYER_TASK_TASKS = ${toLuaArray(settings.playerTaskTasks && settings.playerTask
 
     filesToInject.push({ name: "aem-commander-values.lua", content: dynamicValuesContent });
     filesToInject.push({ name: "aem-commander-code.lua", content: readFileSafe("aem-commander-code.lua") });
+
+    // Modules add their values, their scripts (loaded after the core) and neutral groups
+    const mod = modules.inject(settings);
+    filesToInject.find(f => f.name === "aem-commander-values.lua").content += mod.values;
+    filesToInject.push(...mod.luaFiles);
 
     // Handle Media Files
     let mediaFiles = [];
@@ -1230,7 +1217,7 @@ PLAYER_TASK_TASKS = ${toLuaArray(settings.playerTaskTasks && settings.playerTask
     }
 
     const patcher = new MizPatcher(selectedMiz);
-    const outputPath = patcher.injectScripts(filesToInject, mediaFiles, civData.templates, settings, kneeboardFiles);
+    const outputPath = patcher.injectScripts(filesToInject, mediaFiles, mod.neutralGroups, settings, kneeboardFiles);
 
     if (outputPath) {
         logger.info(`Successfully injected AEM Commander scripts. Original: ${selectedMiz} | Output: ${outputPath}`);
@@ -1304,15 +1291,6 @@ ipcMain.handle('extract-miz-settings', async () => {
             moduleCsar: getBool('MODULE_CSAR'),
             csarSos: getStr('__CSAR_SOS'),
 
-            moduleCiv: getBool('MODULE_CIV_TRAFFIC'),
-            civTemplates: getArr('CIV_TEMPLATES'),
-            civSelection: parseCivSelection(luaText),
-            civAirbases: getArr('CIV_ALLOWED_AIRBASES'),
-            civZone: getStr('CIV_ZONE_PREFIX'),
-            civInit: getNum('CIV_INIT_FLIGHTS'),
-            civMax: getNum('CIV_MAX_FLIGHTS'),
-            civMinDistMeters: getNum('CIV_MIN_DIST_METERS'),
-
             moduleQra: getBool('MODULE_QRA'),
             qraBogey: getStr('QRA_BOGEY_TEMPLATE'),
 
@@ -1336,6 +1314,8 @@ ipcMain.handle('extract-miz-settings', async () => {
 
             missionName: getStr('MISSION_NAME')
         };
+
+        Object.assign(settings, modules.readSettings(luaText));
 
         // Scan AEM_RES statics (preview for the UI; the injection re-scans the target .miz itself)
         let staticScan = { statics: [], templates: [], skipped: [] };
@@ -1438,128 +1418,6 @@ ipcMain.handle('extract-loadouts', async (event) => {
     }
 });
 
-ipcMain.handle('extract-civ-templates', async (event) => {
-    const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
-        title: 'Select Civilian Master .miz',
-        properties: ['openFile'],
-        filters: [{ name: 'DCS Mission Files', extensions: ['miz'] }]
-    });
-    
-    if (canceled || filePaths.length === 0) return { success: false, error: 'Cancelled' };
-
-    // Resolve the fixed civ directory based on dev/packaged environment
-    const civDir = app.isPackaged ? path.join(process.resourcesPath, 'civ') : path.join(__dirname, 'civ');
-    
-    if (!fs.existsSync(civDir)) {
-        fs.mkdirSync(civDir, { recursive: true });
-    }
-
-    const savePath = path.join(civDir, 'civil_aircrafts.json');
-
-    try {
-        // Ensure you saved the script from the previous step as utils/civExtractor.js
-        const CivExtractor = require('./utils/civExtractor.js');
-        const count = CivExtractor.extractFromMaster(filePaths[0], savePath);
-        
-        logger.info(`Successfully extracted civ templates for ${count} airframes to ${savePath}`);
-        return { success: true, count, fileName: path.basename(savePath) };
-    } catch (err) {
-        logger.error(`Civ extraction failed: ${err.message}`);
-        return { success: false, error: err.message };
-    }
-});
-
-// ---------------------------------------------------------------------------
-// Civilian aircraft catalog (civ/civil_aircrafts.json, built by CivExtractor)
-// ---------------------------------------------------------------------------
-
-function getCivJsonPath() {
-    const civDir = app.isPackaged ? path.join(process.resourcesPath, 'civ') : path.join(__dirname, 'civ');
-    return path.join(civDir, 'civil_aircrafts.json');
-}
-
-// Lua string literal ("..." with backslashes, quotes and newlines escaped)
-function luaQuote(value) {
-    return '"' + String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\r?\n/g, '\\n') + '"';
-}
-
-// Reads the CIV_SELECTION list ("airframe::livery" strings) back from a values file
-function parseCivSelection(luaText) {
-    const block = luaText.match(/CIV_SELECTION\s*=\s*\{((?:[^}"]|"(?:[^"\\]|\\.)*")*)\}/);
-    if (!block) return [];
-    const result = [];
-    const re = /"((?:[^"\\]|\\.)*)"/g;
-    let m;
-    while ((m = re.exec(block[1])) !== null) result.push(m[1].replace(/\\(["\\])/g, '$1'));
-    return result;
-}
-
-// Prepares the raw civilian group templates to be physically injected into the .miz file
-function prepareCivAircraftTemplates(selection) {
-    let catalog = {};
-    if (selection.length > 0) {
-        try {
-            catalog = JSON.parse(fs.readFileSync(getCivJsonPath(), 'utf8'));
-        } catch (err) {
-            logger.warn(`Could not read civilian catalog: ${err.message}`);
-        }
-    }
-
-    let templates = [];
-    let namesArray = [];
-    let count = 0;
-
-    for (const key of selection) {
-        const sep = key.indexOf('::');
-        if (sep === -1) continue;
-        const airframe = key.slice(0, sep);
-        const livery = key.slice(sep + 2);
-
-        const info = catalog[airframe];
-        const entry = info && info.liveries && info.liveries[livery];
-        if (!entry || !entry.template) {
-            logger.warn(`Civilian template not found in catalog, skipped: ${key}`);
-            continue;
-        }
-
-        count++;
-        // Generate a clean, predictable name for the injected group
-        const name = `CIV_GEN_${String(count).padStart(3, '0')}`;
-        namesArray.push(name);
-
-        templates.push({
-            name: name,
-            originalName: entry.groupName, // e.g., "CIV_TPL_A330-5"
-            template: entry.template
-        });
-    }
-
-    return { templates, namesArray, count };
-}
-
-// Light version of the catalog for the UI (no Lua templates)
-ipcMain.handle('get-civ-catalog', async () => {
-    try {
-        const jsonPath = getCivJsonPath();
-        if (!fs.existsSync(jsonPath)) return { success: true, catalog: {} };
-
-        const raw = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
-        const catalog = {};
-        for (const [airframe, info] of Object.entries(raw)) {
-            catalog[airframe] = {
-                category: info.category,
-                liveries: Object.entries(info.liveries || {})
-                    .map(([id, l]) => ({ id, country: l.country, coalition: l.coalition, unitCount: l.unitCount }))
-                    .sort((a, b) => a.id.localeCompare(b.id))
-            };
-        }
-        return { success: true, catalog };
-    } catch (err) {
-        logger.error(`Failed to read civilian catalog: ${err.message}`);
-        return { success: false, error: err.message };
-    }
-});
-
 ipcMain.handle('extract-csar-templates', async (event) => {
     const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
         title: 'Select CSAR Master .miz',
@@ -1641,6 +1499,13 @@ ipcMain.handle('preview-border-sectors', async (event, borders) => {
     } catch (err) {
         return { success: false, error: err.message };
     }
+});
+
+// Feature modules (modules/<id>/module.json)
+const modules = loadModules(path.join(__dirname, 'modules'), {
+    app, ipcMain, dialog, logger,
+    getMainWindow: () => mainWindow,
+    lua: require('./utils/civExtractor.js')     // generic Lua table readers
 });
 
 app.whenReady().then(createWindow);
