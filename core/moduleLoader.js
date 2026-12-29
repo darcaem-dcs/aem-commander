@@ -1,0 +1,52 @@
+// Loads <root>/<id>/module.json and gives each module its own context.
+const fs = require('fs');
+const path = require('path');
+
+const CORE_API = 1;
+
+function loadModules(root, base) {
+    const loaded = [];
+    for (const id of fs.readdirSync(root).sort()) {
+        const dir = path.join(root, id);
+        try {
+            const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'module.json'), 'utf8'));
+            if (manifest.id !== id) throw new Error('manifest id must match the folder name');
+            if (String(manifest.coreApi).split('.')[0] !== String(CORE_API)) throw new Error(`needs core API ${manifest.coreApi}`);
+            const dataRoot = base.app.isPackaged ? process.resourcesPath : path.join(__dirname, '..');
+            const ctx = {
+                logger: base.logger,
+                lua: base.lua,
+                dir,
+                dataDir: path.join(dataRoot, manifest.dataDir || path.join('module-data', id)),
+                handle: (channel, fn) => base.ipcMain.handle(channel, (event, ...args) => fn(...args)),
+                pickMiz: async title => {
+                    const r = await base.dialog.showOpenDialog(base.getMainWindow(), {
+                        title, properties: ['openFile'], filters: [{ name: 'DCS Mission Files', extensions: ['miz'] }]
+                    });
+                    return r.canceled ? null : r.filePaths[0];
+                }
+            };
+            loaded.push({ manifest, api: require(path.join(dir, manifest.main))(ctx) });
+            base.logger.info(`[modules] loaded ${id} ${manifest.version}`);
+        } catch (err) {
+            base.logger.error(`[modules] ${id} not loaded: ${err.message}`);
+        }
+    }
+
+    return {
+        list: () => loaded.map(m => m.manifest),
+        inject(settings) {
+            const out = { values: '', luaFiles: [], neutralGroups: [] };
+            for (const { api } of loaded) {
+                const r = (api.inject && api.inject(settings)) || {};
+                out.values += r.values || '';
+                out.luaFiles.push(...(r.luaFiles || []));
+                out.neutralGroups.push(...(r.neutralGroups || []));
+            }
+            return out;
+        },
+        readSettings: luaText => Object.assign({}, ...loaded.map(m => (m.api.readSettings ? m.api.readSettings(luaText) : {})))
+    };
+}
+
+module.exports = { loadModules, CORE_API };
