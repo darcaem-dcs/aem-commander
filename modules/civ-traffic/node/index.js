@@ -9,7 +9,7 @@ module.exports = ctx => {
     const catalogPath = () => path.join(ctx.dataDir, 'civil_aircrafts.json');
     const readCatalog = () => JSON.parse(fs.readFileSync(catalogPath(), 'utf8'));
 
-    ctx.handle('extract-civ-templates', async () => {
+    ctx.handle('extract-templates', async () => {
         const miz = await ctx.pickMiz('Select Civilian Master .miz');
         if (!miz) return { success: false, error: 'Cancelled' };
         try {
@@ -24,7 +24,7 @@ module.exports = ctx => {
     });
 
     // Light catalog for the UI (no Lua templates)
-    ctx.handle('get-civ-catalog', async () => {
+    ctx.handle('get-catalog', async () => {
         try {
             if (!fs.existsSync(catalogPath())) return { success: true, catalog: {} };
             const catalog = {};
@@ -61,7 +61,9 @@ module.exports = ctx => {
     }
 
     return {
-        inject(s) {
+        inject(settings) {
+            // defaults in case the settings pane did not load
+            const s = { civZone: 'CIV_ZONE', civInit: 5, civMax: 20, civMinDistMeters: 185200, ...settings };
             const groups = s.moduleCiv ? templates(s.civSelection || []) : [];
             const names = s.moduleCiv ? groups.map(g => g.name) : s.civTemplates;
             const values = `

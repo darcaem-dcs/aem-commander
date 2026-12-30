@@ -1508,4 +1508,6 @@ const modules = loadModules(path.join(__dirname, 'modules'), {
     lua: require('./utils/civExtractor.js')     // generic Lua table readers
 });
 
+ipcMain.handle('get-module-uis', () => modules.ui());
+
 app.whenReady().then(createWindow);

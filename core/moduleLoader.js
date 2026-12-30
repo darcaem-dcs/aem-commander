@@ -1,6 +1,7 @@
 // Loads <root>/<id>/module.json and gives each module its own context.
 const fs = require('fs');
 const path = require('path');
+const { pathToFileURL } = require('url');
 
 const CORE_API = 1;
 
@@ -18,7 +19,7 @@ function loadModules(root, base) {
                 lua: base.lua,
                 dir,
                 dataDir: path.join(dataRoot, manifest.dataDir || path.join('module-data', id)),
-                handle: (channel, fn) => base.ipcMain.handle(channel, (event, ...args) => fn(...args)),
+                handle: (channel, fn) => base.ipcMain.handle(`mod:${id}:${channel}`, (event, ...args) => fn(...args)),
                 pickMiz: async title => {
                     const r = await base.dialog.showOpenDialog(base.getMainWindow(), {
                         title, properties: ['openFile'], filters: [{ name: 'DCS Mission Files', extensions: ['miz'] }]
@@ -35,6 +36,16 @@ function loadModules(root, base) {
 
     return {
         list: () => loaded.map(m => m.manifest),
+        ui: () => loaded.filter(m => m.manifest.ui).map(({ manifest }) => {
+            const file = f => path.join(root, manifest.id, f);
+            return {
+                id: manifest.id,
+                before: manifest.ui.before,
+                nav: fs.readFileSync(file(manifest.ui.nav), 'utf8'),
+                html: fs.readFileSync(file(manifest.ui.html), 'utf8'),
+                script: pathToFileURL(file(manifest.ui.script)).href
+            };
+        }),
         inject(settings) {
             const out = { values: '', luaFiles: [], neutralGroups: [] };
             for (const { api } of loaded) {

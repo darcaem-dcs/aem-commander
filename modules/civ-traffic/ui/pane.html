@@ -1,0 +1,77 @@
+<!-- CIVILIAN TRAFFIC -->
+<div id="paneCiv" class="module-pane">
+    <h2>Civilian Traffic Module</h2>
+    <p style="font-size: 0.9em; color: var(--text-muted); margin-bottom: 20px;">Generates random background civilian air traffic between designated airbases and zones to bring the world to life. NOTE: this is designed for airliners, so it uses "OpenBig" parking spots. You can use the <a href="https://e.pcloud.link/publink/show?code=kZnSSnZ0Qsvw5tKgvzON5OYcKDWMJJrL7yX" target="_blank" style="color: var(--accent-blue); text-decoration: none; font-weight: bold;">Civilian Aircraft Mod</a> (not afiliated, just sharing the link).</p>
+
+    <div id="contentCiv" class="module-content-inner">
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 15px; align-items: stretch;">
+
+            <!-- Left Column: Settings -->
+            <div style="display: flex; flex-direction: column; gap: 15px;">
+                <div>
+                    <label>Map / Theatre:</label>
+                    <select id="injCivMap" class="input-field">
+                        <option value="Caucasus">Caucasus</option>
+                        <option value="Nevada">Nevada</option>
+                        <option value="Normandy">Normandy</option>
+                        <option value="PersianGulf">Persian Gulf</option>
+                        <option value="TheChannel">The Channel</option>
+                        <option value="Syria">Syria</option>
+                        <option value="MarianaIslands">Mariana Islands</option>
+                        <option value="SouthAtlantic">South Atlantic</option>
+                        <option value="SinaiMap">Sinai</option>
+                        <option value="Kola">Kola</option>
+                        <option value="Afghanistan">Afghanistan</option>
+                        <option value="Iraq">Iraq</option>
+                        <option value="GermanyCW">Germany (Cold War)</option>
+                    </select>
+                </div>
+                <div>
+                    <label>Custom Zone Prefix (Optional):</label>
+                    <p style="font-size: 0.8em; color: var(--text-muted); margin-top: 4px; margin-bottom: 0;">You can define zones in the mission editor that will also be used for the civilian traffic to spawn and/or be directed to.</p>
+                    <input type="text" id="injCivZone" class="input-field" value="CIV_ZONE">
+                </div>
+                <div>
+                    <label>Min Distance (Nautical Miles):</label>
+                    <p style="font-size: 0.8em; color: var(--text-muted); margin-top: 4px; margin-bottom: 0;">Every civilian flight will be assigned a flight plan greater that this value.</p>
+                    <input type="number" id="injCivDist" class="input-field" value="100">
+                </div>
+                <div>
+                    <label>Flights (Initial / Max):</label>
+                    <p style="font-size: 0.8em; color: var(--text-muted); margin-top: 4px; margin-bottom: 0;">Number of civilian flights to spawn at the start of the mission, and maximum alive at the same time.</p>
+                    <div style="display: flex; gap: 10px;">
+                        <input type="number" id="injCivInit" class="input-field" value="5" min="1">
+                        <input type="number" id="injCivMax" class="input-field" value="20" min="1">
+                    </div>
+                </div>
+            </div>
+
+            <!-- Right Column: Airbases -->
+            <div style="display: flex; flex-direction: column; height: 100%;">
+                <label>Allowed Airbases:</label>
+                <p style="font-size: 0.8em; color: var(--text-muted); margin-top: 4px; margin-bottom: 0;">Where the civilian aircraft can spawn and be directed to.</p>
+                <div id="injCivAirbasesContainer" class="input-field" style="flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; background: var(--bg-body); max-height: 310px;">
+                    <!-- Checkboxes will be injected here dynamically by JS -->
+                </div>
+                <div style="margin-top: 8px; display: flex; gap: 10px;">
+                    <button id="btnSelectAllAirbases" class="btn-icon" style="padding: 6px 12px; font-size: 0.85em;">Select All</button>
+                    <button id="btnDeselectAllAirbases" class="btn-icon" style="padding: 6px 12px; font-size: 0.85em;">Deselect All</button>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Aircraft & liveries picker (catalog built with Menu > Extract Civ Templates) -->
+        <div style="margin-top: 20px;">
+            <label>Aircraft &amp; Liveries:</label>
+            <p style="font-size: 0.8em; color: var(--text-muted); margin-top: 4px; margin-bottom: 8px;">Choose the aircraft types and liveries that will be injected into the mission and picked randomly for the civilian traffic. The list comes from <b>Menu &rarr; Extract Civ Templates</b>.</p>
+            <div style="display: flex; gap: 10px; align-items: center; margin-bottom: 8px; flex-wrap: wrap;">
+                <input type="text" id="civPickerFilter" class="input-field" placeholder="Filter by aircraft, livery or country..." style="flex: 1; min-width: 200px;">
+                <button id="btnCivSelectAll" class="btn-icon" style="padding: 6px 12px; font-size: 0.85em;">Select All</button>
+                <button id="btnCivDeselectAll" class="btn-icon" style="padding: 6px 12px; font-size: 0.85em;">Deselect All</button>
+                <span id="civPickerCount" style="color: var(--text-muted); font-size: 0.85em;"></span>
+            </div>
+            <div id="civAircraftPicker" class="input-field" style="max-height: 360px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; background: var(--bg-body);"></div>
+        </div>
+    </div>
+</div>

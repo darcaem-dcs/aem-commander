@@ -4,5 +4,11 @@
   "version": "1.0.0",
   "coreApi": "1",
   "main": "node/index.js",
-  "dataDir": "civ"
+  "dataDir": "civ",
+  "ui": {
+    "nav": "ui/nav.html",
+    "html": "ui/pane.html",
+    "script": "ui/panel.js",
+    "before": "paneQra"
+  }
 }

@@ -84,15 +84,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
      */
     extractLoadouts: () => ipcRenderer.invoke('extract-loadouts'),
 
-    /**
-     * Extracts civilian aircraft groups from a master .miz file to build civil_aircrafts.json
-     */
-    extractCivTemplates: () => ipcRenderer.invoke('extract-civ-templates'),
-
-    /**
-     * Reads civilian aircraft templates
-     */
-    getCivCatalog: () => ipcRenderer.invoke('get-civ-catalog'),
+    /** Feature modules: their UI files and their own IPC channels. */
+    getModuleUis: () => ipcRenderer.invoke('get-module-uis'),
+    invokeModule: (id, name, ...args) => ipcRenderer.invoke(`mod:${id}:${name}`, ...args),
 
     /**
      * Extracts CSAR groups from a master .miz file to build csar.json
