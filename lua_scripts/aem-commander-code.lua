@@ -422,6 +422,19 @@ end
 AEM = AEM or {}
 AEM.messageToAll = messageToAll
 
+-- Small event bus so modules can follow what happens without the core knowing them
+AEM.handlers = AEM.handlers or {}
+function AEM.on(name, fn)
+    AEM.handlers[name] = AEM.handlers[name] or {}
+    table.insert(AEM.handlers[name], fn)
+end
+function AEM.emit(name, data)
+    for _, fn in ipairs(AEM.handlers[name] or {}) do
+        local ok, err = pcall(fn, data)
+        if not ok then env.info("AEM Commander: handler error on " .. name .. ": " .. tostring(err)) end
+    end
+end
+
 local function messageToCoalition(coalition, message, t)
     if MODULE_DEBUG then
         trigger.action.outTextForCoalition(coalition, message, t)
@@ -3743,6 +3756,7 @@ end
 function AEM_EndPlayerTask(rec, result)
     if AEM_PlayerTasks[rec.gname] ~= rec then return end
     AEM_PlayerTasks[rec.gname] = nil
+    AEM.emit("route_end", { gname = rec.gname })
     pcall(missionCommands.removeItemForGroup, rec.gid, rec.menu)
     if rec.markId then pcall(trigger.action.removeMark, rec.markId) end
     if rec.member then rec.member.released = true end
@@ -4032,6 +4046,16 @@ local function AcceptOffer(offer, p)
         { 0, 0.4, 1, 1 }, { 0, 0.4, 1, 0.15 }, 2, true, "HQ task: " .. a.task .. " " .. (a.target_name or ""))
 
     JoinHumanToPackage(offer, rec, p, companions)
+
+    local points = {}
+    local pkg = rec.pkgKey and AEM_Packages[rec.pkgKey]
+    if pkg then
+        local v = pkg.rvCoord:GetVec3()
+        table.insert(points, { x = v.x, z = v.z, name = "Rendezvous" })
+    end
+    local tv = COORDINATE:NewFromLLDD(t.lat, t.long):GetVec3()
+    table.insert(points, { x = tv.x, z = tv.z, name = a.target_name or (a.task .. " target") })
+    AEM.emit("route", { gname = p.gname, unit = p.unit, points = points })
 
     -- F10: briefing / package status, and abort (with confirmation)
     local root = missionCommands.addSubMenuForGroup(p.gid, string.format("HQ task: %s -> %s", a.task, a.target_name or "area"), AEM_Menu.getRoot(p.gid))

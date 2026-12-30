@@ -90,6 +90,15 @@ local function logWhyNotAtBase(a, pt, baseName)
     return why
 end
 
+local function logRoute(a, ...)
+    local points = {}
+    for _, pt in ipairs({ ... }) do
+        local v = logPtCoord(pt):GetVec3()
+        table.insert(points, { x = v.x, z = v.z, name = pt.name })
+    end
+    AEM.emit("route", { gname = a.gname, unit = a.unit, points = points })
+end
+
 local logShowBriefing, logLoad, logUnload, logEnd, logAccept
 
 table.insert(AEM_Menu.builders, function(side, gid, gname, paths)
@@ -173,6 +182,7 @@ logAccept = function(side, id, gname)
     PushEvent(side, { type = "logistics_accepted", coalition = side, missionId = mission.id,
         groupName = a.gname, playerName = unit:getPlayerName() })
     FlushEvents()
+    logRoute(a, mission.origin, mission.dest)
     logShowBriefing(side, "HQ: mission accepted.")
     AEM_Menu.refresh()
 end
@@ -185,6 +195,7 @@ logLoad = function(side)
     if why then logSay(side, "HQ: cannot load, " .. why .. ".", 10) return end
 
     a.loaded = true
+    logRoute(a, a.mission.dest)
     logClearMarks(a)
     logMark(a, a.mission.dest, "Drop-off: " .. a.mission.dest.name, { 0, 0.4, 1, 1 })
     PushEvent(side, { type = "logistics_loaded", coalition = side, missionId = a.mission.id })
@@ -202,6 +213,7 @@ logUnload = function(side)
 
     logClearMarks(a)
     b.active[side] = nil
+    AEM.emit("route_end", { gname = a.gname })
     PushEvent(side, { type = "logistics_delivered", coalition = side, missionId = a.mission.id,
         airbase = a.mission.dest.name, groupName = a.gname })
     FlushEvents()
@@ -216,6 +228,7 @@ logEnd = function(side, result)
     if not a then return end
     logClearMarks(a)
     b.active[side] = nil
+    AEM.emit("route_end", { gname = a.gname })
     PushEvent(side, { type = "logistics_ended", coalition = side, missionId = a.mission.id, result = result, loaded = a.loaded })
     FlushEvents()
     logSay(side, "HQ: logistics mission closed (" .. result .. ").", 10)
