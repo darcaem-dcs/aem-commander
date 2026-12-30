@@ -15,6 +15,8 @@ function loadModules(root, base) {
             if (String(manifest.coreApi).split('.')[0] !== String(CORE_API)) throw new Error(`needs core API ${manifest.coreApi}`);
             const dataRoot = base.app.isPackaged ? process.resourcesPath : path.join(__dirname, '..');
             const ctx = {
+                ...base.host,      // ui, aiLog, sendOrders, adjustThreat, forces
+                saveState: data => base.saveState(manifest.stateKey || id, data),
                 logger: base.logger,
                 lua: base.lua,
                 dir,
@@ -36,6 +38,18 @@ function loadModules(root, base) {
 
     return {
         list: () => loaded.map(m => m.manifest),
+        service: id => { const m = loaded.find(x => x.manifest.id === id); return m ? m.api.service : null; },
+        // Lifecycle and DCS hooks: a failing module never stops the others
+        emit(hook, ...args) {
+            for (const { manifest, api } of loaded) {
+                try { if (api[hook]) api[hook](...args); }
+                catch (err) { base.logger.error(`[modules] ${manifest.id}.${hook}: ${err.message}`); }
+            }
+        },
+        loadState(read) {
+            for (const { manifest, api } of loaded) if (api.loadState) api.loadState(read(manifest.stateKey || manifest.id));
+        },
+        mapData: side => Object.assign({}, ...loaded.map(m => (m.api.mapData ? m.api.mapData(side) : {}))),
         ui: () => loaded.filter(m => m.manifest.ui).map(({ manifest }) => {
             const file = f => path.join(root, manifest.id, f);
             return {

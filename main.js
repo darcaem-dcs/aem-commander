@@ -97,9 +97,7 @@ function startPlanLoop() {
     stopPlanLoop();
     planIntervalId = setInterval(() => {
         if (!dcsSocket) return;
-        logistics.tick(Date.now());
-        ['red', 'blue'].forEach(s => { if (state[s].forces) logistics.sync(s, state[s].forces); });
-        logisticsBoard.update(Date.now());
+        modules.emit('onTick', Date.now());
         enemyMissions.update(Date.now());
     }, 5000);
 }
@@ -148,22 +146,6 @@ const goalManager = new GoalManager({
         logger.info(`[AEM] ${enemy} lost ${lost} ballistic missiles due to depot strike.`);
     }
 });
-
-// Logistics (supply ledger per airbase)
-const LogisticsManager = require('./utils/logisticsManager.js');
-const logistics = new LogisticsManager({
-    ui: (m, t) => { logger.info(`[logistics] ${m}`); if (mainWindow) mainWindow.webContents.send('log-message', m, t); },
-    aiLog: (side, text) => { if (state[side]) state[side].aiLogs.push(text); },
-    save: ledger => { if (persistence.currentFile && state.persistState) persistence.setLogistics(ledger); }
-});
-
-const LogisticsBoard = require('./utils/logisticsBoard.js');
-const logisticsBoard = new LogisticsBoard({
-    logistics,
-    send: (side, missions) => sendOrdersToDCS(side.toUpperCase(), [{ action_type: 'logistics_board', side, missions }]),
-    threat: (side, delta, why) => adjustThreat(side, delta, why),
-    ui: (m, t) => { logger.info(`[logistics] ${m}`); if (mainWindow) mainWindow.webContents.send('log-message', m, t); }
-}, { sides: ['red', 'blue'] });   // singleplayer: put only your coalition here, e.g. ['blue']
 
 const EnemyMissionDirector = require('./utils/enemyMissions.js');
 const enemyMissions = new EnemyMissionDirector({
@@ -248,8 +230,7 @@ function startServer() {
             persistence = new PersistenceManager();
             plan.reset();
             goalManager.reset();
-            logistics.reset();
-            logisticsBoard.reset();
+            modules.emit('reset');
         enemyMissions.reset();
             activeDeployments = {};
             
@@ -281,8 +262,7 @@ function startServer() {
             persistence = new PersistenceManager();
             plan.reset();
             goalManager.reset();
-            logistics.reset();
-            logisticsBoard.reset();
+            modules.emit('reset');
         enemyMissions.reset();
             activeDeployments = {};
             
@@ -334,7 +314,7 @@ function sendOrdersToDCS(coalition, actions) {
         const payload = JSON.stringify({ type: "ORDERS", coalition, actions });
         dcsSocket.write(payload + "\n");
         const side = String(coalition).toLowerCase();
-        if (side === 'red' || side === 'blue') logistics.noteOrders(side, actions);
+        if (side === 'red' || side === 'blue') modules.emit('onOrdersSent', side, actions);
         logger.info(`Send orders to DCS (${coalition}): ${JSON.stringify(actions)}`);
     }
 }
@@ -373,8 +353,7 @@ function routeDCSMessage(msg) {
         // Mission plan (goal overrides, custom goals, dependencies)
         plan.reset();
         goalManager.reset();
-        logistics.reset();
-        logisticsBoard.reset();
+        modules.emit('reset');
         enemyMissions.reset();
         const planPath = getPlanPath(incomingMission);
         const planRes = plan.load(planPath);
@@ -389,7 +368,7 @@ function routeDCSMessage(msg) {
         planRes.warnings.forEach(w => planUi(`Mission plan: ${w}`, 'error'));
         if (persistence.currentFile) {
             goalManager.loadSaved(persistence.getGoalStates(), persistence.getCompletedGoals());  // also fills plan.completed
-            logistics.loadSaved(persistence.getLogistics());
+            modules.loadState(key => persistence.getModuleState(key));
             plan.setExecuted(persistence.getExecutedOrders());
             syncReservedUnits();
         }
@@ -549,7 +528,7 @@ function routeDCSMessage(msg) {
     if (msg.type === "AIRBASES") {
         state.theatre.airbases = Array.isArray(msg.data) ? msg.data : [];
         logger.info(`Received ${state.theatre.airbases.length} airbases from DCS.`);
-        logistics.ingestAirbases(state.theatre.airbases);
+        modules.emit('onAirbases', state.theatre.airbases);
         return;
     }
 
@@ -583,6 +562,7 @@ function routeDCSMessage(msg) {
 
             for (const event of msg.data) {
                 if (event.coalition.toLowerCase() !== coal) continue;
+                modules.emit('onDcsEvent', coal, event);
 
                 switch (event.type) {
                     case 'activated': {
@@ -620,20 +600,7 @@ function routeDCSMessage(msg) {
                         }
                         goalManager.releaseGroup(event.groupName, 'landed');
                         break;
-                    case 'logistics_delivered':
-                        if (event.missionId) {
-                            logisticsBoard.onDelivered(coal, event);          // the pilot, through the F10 board
-                        } else if (logistics.deliver(coal, event.airbase)) {   // AI transport (Lua watcher)
-                            logisticsBoard.supersede(coal, event.airbase);
-                        }
-                        break;
-                    case 'logistics_accepted': logisticsBoard.onAccepted(coal, event); break;
-                    case 'logistics_loaded':   logisticsBoard.onLoaded(coal, event); break;
-                    case 'logistics_ended':    logisticsBoard.onEnded(coal, event); break;
                     case 'intruder_ended': enemyMissions.onEnded(coal, event); break;
-                    case 'player_sortie':         // a human took off from an airbase
-                        logistics.chargePlayerSortie(coal, event.airbase);
-                        break;
                     case 'captured':    // only completes goals declared with completion=order
                         if (goalManager.completeByOrder(event.goalName, { by: `infantry deployed by ${event.groupName}` })) {
                             ai(`Goal ${event.goalName} has been secured: infantry deployed by ${event.groupName}.`);
@@ -698,8 +665,7 @@ function triggerMapUpdate() {
             territory: {
                 border: state.red.territory ? state.red.territory.border : null
             },
-            logistics: logistics.snapshot('red'),
-            logisticsMissions: logisticsBoard.snapshot('red')
+            ...modules.mapData('red')
         },
         blue: {
             forces: {
@@ -716,8 +682,7 @@ function triggerMapUpdate() {
             territory: {
                 border: state.blue.territory ? state.blue.territory.border : null
             },
-            logistics: logistics.snapshot('blue'),
-            logisticsMissions: logisticsBoard.snapshot('blue')
+            ...modules.mapData('blue')
         }
     };
 
@@ -755,7 +720,7 @@ async function processCommander(side) {
         sendOrdersToDCS, sendMessageToDCS, triggerMapUpdate,
         retry: (s) => processCommander(s),
         goals: goalManager,
-        logistics
+        logistics: modules.service('logistics')
     });
 }
 
@@ -913,8 +878,7 @@ ipcMain.handle('stop-monitor', async () => {
     persistence = new PersistenceManager();
     plan.reset();
     goalManager.reset();
-    logistics.reset();
-    logisticsBoard.reset();
+    modules.emit('reset');
         enemyMissions.reset();
     activeDeployments = {};
     groupsToPersist = [];
@@ -1505,7 +1469,15 @@ ipcMain.handle('preview-border-sectors', async (event, borders) => {
 const modules = loadModules(path.join(__dirname, 'modules'), {
     app, ipcMain, dialog, logger,
     getMainWindow: () => mainWindow,
-    lua: require('./utils/civExtractor.js')     // generic Lua table readers
+    lua: require('./utils/civExtractor.js'),    // generic Lua table readers
+    saveState: (key, data) => { if (persistence.currentFile && state.persistState) persistence.setModuleState(key, data); },
+    host: {
+        ui: (m, t, tag) => { logger.info(`[${tag}] ${m}`); if (mainWindow) mainWindow.webContents.send('log-message', m, t); },
+        aiLog: (side, text) => { if (state[side]) state[side].aiLogs.push(text); },
+        sendOrders: (side, actions) => sendOrdersToDCS(side.toUpperCase(), actions),
+        adjustThreat: (side, delta, why) => adjustThreat(side, delta, why),
+        forces: side => state[side].forces
+    }
 });
 
 ipcMain.handle('get-module-uis', () => modules.ui());

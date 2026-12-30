@@ -171,6 +171,10 @@ class PersistenceManager {
         this.saveState();
     }
 
+    /** Per-module saved data, one key per module */
+    getModuleState(key) { return this.state[key] || {}; }
+    setModuleState(key, data) { this.state[key] = data; this.saveState(); }
+
     /** Supply ledger { red: { airbase: stock }, blue: { ... } } */
     getLogistics() { return this.state.logistics || {}; }
     setLogistics(ledger) { this.state.logistics = ledger; this.saveState(); }

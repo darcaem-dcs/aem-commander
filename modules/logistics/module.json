@@ -1,0 +1,8 @@
+{
+  "id": "logistics",
+  "name": "Logistics",
+  "version": "1.0.0",
+  "coreApi": "1",
+  "main": "node/index.js",
+  "stateKey": "logistics"
+}
