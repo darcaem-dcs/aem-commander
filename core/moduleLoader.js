@@ -5,15 +5,19 @@ const { pathToFileURL } = require('url');
 
 const CORE_API = 1;
 
-function loadModules(root, base) {
+// roots: built-in modules first, then user-installed ones. A built-in id cannot be replaced.
+function loadModules(roots, base) {
     const loaded = [];
-    for (const id of fs.readdirSync(root).sort()) {
-        const dir = path.join(root, id);
+    const found = [].concat(roots).filter(r => fs.existsSync(r)).flatMap((root, i) =>
+        fs.readdirSync(root, { withFileTypes: true }).filter(e => e.isDirectory())
+            .map(e => ({ id: e.name, dir: path.join(root, e.name), external: i > 0 })).sort((a, b) => a.id.localeCompare(b.id)));
+    for (const { id, dir, external } of found) {
         try {
+            if (loaded.some(m => m.manifest.id === id)) throw new Error('a module with this id is already loaded');
             const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'module.json'), 'utf8'));
             if (manifest.id !== id) throw new Error('manifest id must match the folder name');
             if (String(manifest.coreApi).split('.')[0] !== String(CORE_API)) throw new Error(`needs core API ${manifest.coreApi}`);
-            const dataRoot = base.app.isPackaged ? process.resourcesPath : path.join(__dirname, '..');
+            const dataRoot = external ? dir : base.app.isPackaged ? process.resourcesPath : path.join(__dirname, '..');
             const ctx = {
                 ...base.host,      // ui, aiLog, sendOrders, adjustThreat, forces
                 saveState: data => base.saveState(manifest.stateKey || id, data),
@@ -29,7 +33,7 @@ function loadModules(root, base) {
                     return r.canceled ? null : r.filePaths[0];
                 }
             };
-            loaded.push({ manifest, api: require(path.join(dir, manifest.main))(ctx) });
+            loaded.push({ manifest, dir, api: require(path.join(dir, manifest.main))(ctx) });
             base.logger.info(`[modules] loaded ${id} ${manifest.version}`);
         } catch (err) {
             base.logger.error(`[modules] ${id} not loaded: ${err.message}`);
@@ -50,8 +54,8 @@ function loadModules(root, base) {
             for (const { manifest, api } of loaded) if (api.loadState) api.loadState(read(manifest.stateKey || manifest.id));
         },
         mapData: side => Object.assign({}, ...loaded.map(m => (m.api.mapData ? m.api.mapData(side) : {}))),
-        ui: () => loaded.filter(m => m.manifest.ui).map(({ manifest }) => {
-            const file = f => path.join(root, manifest.id, f);
+        ui: () => loaded.filter(m => m.manifest.ui).map(({ manifest, dir }) => {
+            const file = f => path.join(dir, f);
             return {
                 id: manifest.id,
                 before: manifest.ui.before,
@@ -74,4 +78,15 @@ function loadModules(root, base) {
     };
 }
 
-module.exports = { loadModules, CORE_API };
+// Copies a module folder into the user modules folder. It is loaded on the next start.
+function installModule(source, userRoot) {
+    const manifest = JSON.parse(fs.readFileSync(path.join(source, 'module.json'), 'utf8'));
+    if (!/^[a-z0-9-]+$/.test(manifest.id || '')) throw new Error('invalid module id');
+    if (String(manifest.coreApi).split('.')[0] !== String(CORE_API)) throw new Error(`needs core API ${manifest.coreApi}`);
+    const target = path.join(userRoot, manifest.id);
+    fs.rmSync(target, { recursive: true, force: true });
+    fs.cpSync(source, target, { recursive: true, filter: f => !['.git', 'node_modules'].includes(path.basename(f)) });
+    return manifest;
+}
+
+module.exports = { loadModules, installModule, CORE_API };

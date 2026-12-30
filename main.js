@@ -6,7 +6,7 @@ const fs = require('fs');
 
 // Logger
 const logger = require('./utils/log.js');
-const { loadModules } = require('./core/moduleLoader.js');
+const { loadModules, installModule } = require('./core/moduleLoader.js');
 
 let mainWindow;
 let processIntervalId = null;
@@ -1466,7 +1466,8 @@ ipcMain.handle('preview-border-sectors', async (event, borders) => {
 });
 
 // Feature modules (modules/<id>/module.json)
-const modules = loadModules(path.join(__dirname, 'modules'), {
+const userModules = path.join(app.getPath('userData'), 'modules');
+const modules = loadModules([path.join(__dirname, 'modules'), userModules], {
     app, ipcMain, dialog, logger,
     getMainWindow: () => mainWindow,
     lua: require('./utils/civExtractor.js'),    // generic Lua table readers
@@ -1477,6 +1478,23 @@ const modules = loadModules(path.join(__dirname, 'modules'), {
         sendOrders: (side, actions) => sendOrdersToDCS(side.toUpperCase(), actions),
         adjustThreat: (side, delta, why) => adjustThreat(side, delta, why),
         forces: side => state[side].forces
+    }
+});
+
+ipcMain.handle('install-module', async () => {
+    const r = await dialog.showOpenDialog(mainWindow, { title: 'Select a module folder', properties: ['openDirectory'] });
+    if (r.canceled) return null;
+    const { response } = await dialog.showMessageBox(mainWindow, {
+        type: 'warning', buttons: ['Install', 'Cancel'], defaultId: 1, cancelId: 1,
+        message: 'A module can run code with full access to your files. Install only modules you trust.'
+    });
+    if (response !== 0) return null;
+    try {
+        const manifest = installModule(r.filePaths[0], userModules);
+        return { success: true, name: manifest.name, version: manifest.version };
+    } catch (err) {
+        logger.error(`[modules] install failed: ${err.message}`);
+        return { success: false, error: err.message };
     }
 });
 
