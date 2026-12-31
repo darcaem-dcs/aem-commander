@@ -7,6 +7,7 @@ const fs = require('fs');
 // Logger
 const logger = require('./utils/log.js');
 const { loadModules, installModule } = require('./core/moduleLoader.js');
+const { installFromGitHub } = require('./core/githubInstaller.js');
 
 let mainWindow;
 let processIntervalId = null;
@@ -1481,20 +1482,30 @@ const modules = loadModules([path.join(__dirname, 'modules'), userModules], {
     }
 });
 
-ipcMain.handle('install-module', async () => {
-    const r = await dialog.showOpenDialog(mainWindow, { title: 'Select a module folder', properties: ['openDirectory'] });
-    if (r.canceled) return null;
+// url: a GitHub address. Without it, the user picks a folder.
+ipcMain.handle('install-module', async (event, url) => {
+    let folder = null;
+    if (!url) {
+        const r = await dialog.showOpenDialog(mainWindow, { title: 'Select a module folder', properties: ['openDirectory'] });
+        if (r.canceled) return;
+        folder = r.filePaths[0];
+    }
     const { response } = await dialog.showMessageBox(mainWindow, {
         type: 'warning', buttons: ['Install', 'Cancel'], defaultId: 1, cancelId: 1,
-        message: 'A module can run code with full access to your files. Install only modules you trust.'
+        message: 'A module can run code with full access to your files. Install only modules you trust.',
+        detail: url || folder
     });
-    if (response !== 0) return null;
+    if (response !== 0) return;
     try {
-        const manifest = installModule(r.filePaths[0], userModules);
-        return { success: true, name: manifest.name, version: manifest.version };
+        const manifest = url ? await installFromGitHub(url, userModules) : installModule(folder, userModules);
+        const done = await dialog.showMessageBox(mainWindow, {
+            type: 'info', buttons: ['Restart now', 'Later'], cancelId: 1,
+            message: `${manifest.name} ${manifest.version} installed. It loads after a restart.`
+        });
+        if (done.response === 0) { app.relaunch(); app.quit(); }
     } catch (err) {
         logger.error(`[modules] install failed: ${err.message}`);
-        return { success: false, error: err.message };
+        dialog.showErrorBox('Module not installed', err.message);
     }
 });
 

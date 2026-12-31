@@ -836,7 +836,20 @@
         <h3 id="loadingText" style="margin: 0; font-weight: 600; text-shadow: 0 2px 4px rgba(0,0,0,0.5);">Processing...</h3>
     </div>
 	
-	<div id="missionNameModal" class="modal-overlay" style="display: none;">
+	    <div id="installModuleModal" class="modal-overlay" style="display: none;">
+        <div class="modal-content card" style="width: 500px;">
+            <h3 style="margin-top: 0;">Install Module</h3>
+            <label for="moduleUrl">GitHub address</label>
+            <input type="text" id="moduleUrl" class="input-field" placeholder="https://github.com/owner/repo/tree/branch">
+            <div style="display: flex; gap: 10px; justify-content: flex-end; margin-top: 20px;">
+                <button id="btnInstallCancel" class="btn-icon">Cancel</button>
+                <button id="btnInstallFolder" class="btn-icon">From folder...</button>
+                <button id="btnInstallUrl" class="btn-select" style="margin: 0; padding: 8px 16px;">Install</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="missionNameModal" class="modal-overlay" style="display: none;">
 		<div class="modal-content card">
 			<h3 style="margin-top: 0;">Enter Mission Name</h3>
 			<p style="font-size: 0.85em; color: var(--text-muted); margin-bottom: 15px;">What is the DCS Mission Name you want to track?</p>
@@ -3352,11 +3365,21 @@
             b.addEventListener('click', () => setSidebarHidden(!sectionConfig.classList.contains('sidebar-hidden'))));
         setSidebarHidden(localStorage.getItem('sidebarHidden') === '1');
 
-        document.getElementById('btnInstallModule').addEventListener('click', async () => {
+        const installModal = document.getElementById('installModuleModal');
+        const moduleUrl = document.getElementById('moduleUrl');
+        const closeInstall = () => { installModal.style.display = 'none'; };
+        document.getElementById('btnInstallModule').addEventListener('click', () => {
             mainMenuDropdown.style.display = 'none';
-            const r = await window.electronAPI.installModule();
-            if (!r) return;
-            showFeedback(r.success ? `${r.name} ${r.version} installed. Restart AEM Commander to use it.` : `Install failed: ${r.error}`, r.success);
+            installModal.style.display = 'flex';
+            moduleUrl.focus();
+        });
+        document.getElementById('btnInstallCancel').addEventListener('click', closeInstall);
+        document.getElementById('btnInstallFolder').addEventListener('click', () => { closeInstall(); window.electronAPI.installModule(); });
+        document.getElementById('btnInstallUrl').addEventListener('click', () => {
+            const url = moduleUrl.value.trim();
+            if (!url) return moduleUrl.focus();
+            closeInstall();
+            window.electronAPI.installModule(url);
         });
 
         // --- MODULE UI HOST ---

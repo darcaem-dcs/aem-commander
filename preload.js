@@ -85,7 +85,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     extractLoadouts: () => ipcRenderer.invoke('extract-loadouts'),
 
     /** Feature modules: their UI files and their own IPC channels. */
-    installModule: () => ipcRenderer.invoke('install-module'),
+    installModule: (url) => ipcRenderer.invoke('install-module', url),
     getModuleUis: () => ipcRenderer.invoke('get-module-uis'),
     invokeModule: (id, name, ...args) => ipcRenderer.invoke(`mod:${id}:${name}`, ...args),
 
