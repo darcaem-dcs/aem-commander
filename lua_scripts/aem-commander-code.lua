@@ -4576,6 +4576,7 @@ function missionStrike(targetCoord, enemyGroupName, ownGroupName, coalitionStr, 
     function combatMission:OnAfterSuccess(From, Event, To)
         PushEvent(string.lower(coalitionStr), {
 			type = "mission_completed",
+            coalition = side,
             task = "STRIKE",
             status = "SUCCESS",
             groupName = ownGroupName,
@@ -4587,6 +4588,7 @@ function missionStrike(targetCoord, enemyGroupName, ownGroupName, coalitionStr, 
     function combatMission:OnAfterFailed(From, Event, To)
 		PushEvent(string.lower(coalitionStr), {
 			type = "mission_completed",
+            coalition = side,
             task = "STRIKE",
             status = "FAILED",
             groupName = ownGroupName,

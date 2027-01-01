@@ -495,7 +495,7 @@ function routeDCSMessage(msg) {
             // 3. Handle downed pilots persistence
             if (event.type === 'csar') {
                 if (!persistence.state.csar) persistence.state.csar = {};
-                persistence.state.csar[event.name] = { lat: event.lat, lon: event.lon, coalition: event.coalition.toLowerCase() };
+                persistence.state.csar[event.name] = { lat: event.lat, lon: event.lon, coalition: String(event.coalition || coal).toLowerCase() };
                 stateChanged = true;
                 logger.info(`Downed pilot recorded: '${event.name}'.`);
             }
@@ -564,7 +564,7 @@ function routeDCSMessage(msg) {
             };
 
             for (const event of msg.data) {
-                if (event.coalition.toLowerCase() !== coal) continue;
+                if (String(event.coalition || coal).toLowerCase() !== coal) continue;
                 modules.emit('onDcsEvent', coal, event);
 
                 switch (event.type) {
