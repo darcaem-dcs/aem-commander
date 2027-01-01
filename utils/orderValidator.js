@@ -144,7 +144,7 @@ function validateActions(actions, ctx) {
                     chosen = chosen.concat(fill.slice(0, 2 - chosen.length));
                 }
             }
-            if (GROUND_PUSH.has(a.task) && !scripted && hasTarget && !inFriendly(lat, lon) && !hasSupport()) {
+            if (GROUND_PUSH.has(a.task) && !scripted && hasTarget && !inFriendly(lat, lon) && goal?.type !== 'border_crossing' && !hasSupport()) {
                 reject('no CAP/CAS/STRIKE/SEAD/FIRE_SUPPORT support established for an advance into enemy territory'); continue;
             }
             fixRoute(first.lat, first.lon);

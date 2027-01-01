@@ -4,3 +4,4 @@ node_modules/
 dist/
 miz-files/
 release-builds/
+*.patch
