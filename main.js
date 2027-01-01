@@ -205,7 +205,9 @@ function startServer() {
                 try {
                     let msg = JSON.parse(line);
                     routeDCSMessage(msg);
-                } catch(e) { logger.error("Error parsing JSON from DCS", e); }
+                } catch(e) { 
+                    logger.error("Error handling DCS message", e.stack || String(e)); 
+                }
             }
         });
 

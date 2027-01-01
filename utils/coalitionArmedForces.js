@@ -12,9 +12,6 @@ class ActiveGroup {
 		this.airbase = airbase;
 		this.nUnits = nUnits;
 		this.heading = heading;
-		this.reservedNames = new Set();   // units held for scripted orders
-		this.reservedUnits = [];          // ...kept here, invisible to the commander
-		this.consumedObjects = new Map();
 	}
 	
 	toJson() {
@@ -86,6 +83,9 @@ class CoalitionArmedForces {
 		this.session = null;
 		this.instructions = instructions || "Operate using standard doctrine.";
 		this.consumedStatics = new Set();
+		this.reservedNames = new Set();   // units held for scripted orders
+		this.reservedUnits = [];          // ...kept here, invisible to the commander
+		this.consumedObjects = new Map();
 	}
 	
 	updateActiveGroups(dataArray) {
