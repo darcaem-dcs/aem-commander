@@ -52,6 +52,18 @@ local LOG_WORDS = {
 }
 local function logWords(m) return LOG_WORDS[m.type or "CARGO"] or LOG_WORDS.CARGO end
 
+-- aircraft that sling load the crate; any other one keeps the F10 load / unload flow
+local LOG_SLING = { ["UH-1H"] = true, ["Mi-8MT"] = true, ["Mi-24P"] = true, ["CH-47Fbl1"] = true }
+
+-- tell the app which settings this mission was injected with (repeated: it may connect late)
+SCHEDULER:New(nil, function()
+    for _, side in ipairs({ "red", "blue" }) do
+        PushEvent(side, { type = "logistics_config", coalition = side,
+            troops = LOG_TROOPS_ENABLED ~= false, cargo = LOG_CARGO_ENABLED ~= false,
+            minKg = LOG_CARGO_MIN_KG or 400, maxKg = LOG_CARGO_MAX_KG or 1000 })
+    end
+end, {}, 5, 30)
+
 local function logSideNum(side) return (side == "red") and coalition.side.RED or coalition.side.BLUE end
 
 local function logSay(side, text, t)
@@ -99,7 +111,45 @@ local function logRoute(a, ...)
     AEM.emit("route", { gname = a.gname, unit = a.unit, points = points })
 end
 
-local logShowBriefing, logLoad, logUnload, logEnd, logAccept
+local logShowBriefing, logLoad, logUnload, logEnd, logAccept, logComplete
+
+local function logCrate(a)
+    local c = a.crateName and StaticObject.getByName(a.crateName)
+    if c and c:isExist() then return c end
+end
+
+local function logRemoveCrate(name)
+    local c = name and StaticObject.getByName(name)
+    if c and c:isExist() then c:destroy() end
+end
+
+-- 50 m ahead of the pilot if already at the origin, otherwise a free parking spot there
+local function logCratePoint(a)
+    local origin = logPtCoord(a.mission.origin):GetVec3()
+    local u = a.unit:getPosition()
+    local dx, dz = u.p.x - origin.x, u.p.z - origin.z
+    if not a.unit:inAir() and math.sqrt(dx * dx + dz * dz) <= LOG_RADIUS_M then
+        return { x = u.p.x + u.x.x * 50, z = u.p.z + u.x.z * 50 }
+    end
+    local base = Airbase.getByName(a.mission.origin.name)
+    local spots = base and base:getParking(true) or {}
+    for _, s in ipairs(spots) do
+        if s.Term_Type == 40 or s.Term_Type == 104 then return s.vTerminalPos end
+    end
+    if spots[1] then return spots[1].vTerminalPos end
+    return { x = origin.x + 60, z = origin.z }
+end
+
+local function logSpawnCrate(a)
+    local p = logCratePoint(a)
+    AEM_CargoSeq = (AEM_CargoSeq or 0) + 1
+    local name = "AEM_CARGO_" .. AEM_CargoSeq
+    coalition.addStaticObject(a.unit:getCountry(), {
+        name = name, type = "ammo_cargo", shape_name = "ammo_box_cargo", category = "Cargos",
+        x = p.x, y = p.z, heading = 0, canCargo = true, mass = a.mission.mass_kg or 500
+    })
+    a.crateName, a.spawn, a.still = name, { x = p.x, z = p.z }, 0
+end
 
 table.insert(AEM_Menu.builders, function(side, gid, gname, paths)
     local act, list = AEM_LogBoard.active[side], AEM_LogBoard.open[side]
@@ -109,8 +159,10 @@ table.insert(AEM_Menu.builders, function(side, gid, gname, paths)
         local sub = missionCommands.addSubMenuForGroup(gid, string.format("ACTIVE: %s -> %s", m.origin.name, m.dest.name), AEM_Menu.getRoot(gid))
         table.insert(paths, sub)
         missionCommands.addCommandForGroup(gid, "Briefing / status", sub, function() logShowBriefing(side) end)
-        missionCommands.addCommandForGroup(gid, logWords(m).load, sub, function() logLoad(side) end)
-        missionCommands.addCommandForGroup(gid, logWords(m).unload, sub, function() logUnload(side) end)
+        if not act.sling then
+            missionCommands.addCommandForGroup(gid, logWords(m).load, sub, function() logLoad(side) end)
+            missionCommands.addCommandForGroup(gid, logWords(m).unload, sub, function() logUnload(side) end)
+        end
         local ab = missionCommands.addSubMenuForGroup(gid, "Abort mission...", sub)
         missionCommands.addCommandForGroup(gid, "CONFIRM abort", ab, function() logEnd(side, "aborted") end)
     elseif #list > 0 then
@@ -134,7 +186,11 @@ logShowBriefing = function(side, prefix)
     local lines = {}
     if prefix then table.insert(lines, prefix) end
     table.insert(lines, string.format("HQ LOGISTICS [%s]: %s -> %s (%s)", m.title or "Cargo", m.origin.name, m.dest.name, m.reward or ""))
-    if a.loaded then
+    if a.sling then
+        table.insert(lines, string.format("Sling load, %d kg. %s", m.mass_kg or 500, a.loaded
+            and ("Set it down at " .. m.dest.name .. ", release and move 40 m away.")
+            or ("Crate at " .. m.origin.name .. ": comms menu F6 (All Cargos) to select it, then hover and hook.")))
+    elseif a.loaded then
         table.insert(lines, string.format("%s. Fly to %s, land, stop and use F10 > Missions > ACTIVE > %s.",
             string.upper(string.sub(w.loaded, 1, 1)) .. string.sub(w.loaded, 2), m.dest.name, w.unload))
         if m.type == "VIP" then table.insert(lines, "Losing the aircraft with the VIP on board will raise tension.") end
@@ -176,6 +232,14 @@ logAccept = function(side, id, gname)
         deadline = timer.getTime() + (mission.active_minutes or 60) * 60
     }
     b.active[side] = a
+    if mission.type == "CARGO" and LOG_SLING[unit:getTypeName()] then
+        a.sling = true
+        local ok, err = pcall(logSpawnCrate, a)
+        if not ok then
+            a.sling = false
+            env.info("AEM Commander: crate spawn failed, using F10 load: " .. tostring(err))
+        end
+    end
     if AEM_Menu.passOffers then AEM_Menu.passOffers(a.gid) end
     logMark(a, mission.origin, "Pickup: " .. mission.origin.name, { 0, 0.8, 0.2, 1 })
 
@@ -210,7 +274,17 @@ logUnload = function(side)
     if not a.loaded then logSay(side, "HQ: nothing on board yet: use " .. logWords(a.mission).load .. " first.", 8) return end
     local why = logWhyNotAtBase(a, a.mission.dest, a.mission.dest.name)
     if why then logSay(side, "HQ: cannot unload, " .. why .. ".", 10) return end
+    logComplete(side)
+end
 
+logComplete = function(side)
+    local b = AEM_LogBoard
+    local a = b.active[side]
+    if not a then return end
+    if a.crateName then    -- leave the delivered crate on the ramp for a while
+        local name = a.crateName
+        timer.scheduleFunction(function() logRemoveCrate(name) return nil end, nil, timer.getTime() + 300)
+    end
     logClearMarks(a)
     b.active[side] = nil
     AEM.emit("route_end", { gname = a.gname })
@@ -226,6 +300,7 @@ logEnd = function(side, result)
     local b = AEM_LogBoard
     local a = b.active[side]
     if not a then return end
+    logRemoveCrate(a.crateName)
     logClearMarks(a)
     b.active[side] = nil
     AEM.emit("route_end", { gname = a.gname })
@@ -248,6 +323,47 @@ function AEM_LogBoard_SetMissions(side, missions)
     b.open[side] = list
     AEM_Menu.refresh()
 end
+
+-- Sling loads: detect pickup and delivery from the crate position
+local function logWatchCrate(side, a)
+    local c = logCrate(a)
+    if not c or c:getLife() <= 0 then logEnd(side, "cargo_lost") return end
+    local p = c:getPoint()
+    local agl = p.y - land.getHeight({ x = p.x, y = p.z })
+    local last = a.last or p
+    local moved = math.sqrt((p.x - last.x) ^ 2 + (p.y - last.y) ^ 2 + (p.z - last.z) ^ 2)
+    a.last = { x = p.x, y = p.y, z = p.z }
+
+    if not a.loaded then
+        if agl > 3 or math.sqrt((p.x - a.spawn.x) ^ 2 + (p.z - a.spawn.z) ^ 2) > 20 then
+            a.loaded = true
+            logClearMarks(a)
+            logMark(a, a.mission.dest, "Drop-off: " .. a.mission.dest.name, { 0, 0.4, 1, 1 })
+            logRoute(a, a.mission.dest)
+            PushEvent(side, { type = "logistics_loaded", coalition = side, missionId = a.mission.id })
+            FlushEvents()
+            logShowBriefing(side, "HQ: crate picked up.")
+        end
+        return
+    end
+
+    local dest = logPtCoord(a.mission.dest):GetVec3()
+    local u = a.unit:getPoint()
+    local released = math.sqrt((u.x - p.x) ^ 2 + (u.y - p.y) ^ 2 + (u.z - p.z) ^ 2) > 40
+    local there = math.sqrt((p.x - dest.x) ^ 2 + (p.z - dest.z) ^ 2) <= LOG_RADIUS_M
+    a.still = (there and released and agl < 2 and moved < 0.5) and a.still + 1 or 0
+    if a.still >= 3 then logComplete(side) end
+end
+
+SCHEDULER:New(nil, function()
+    for _, side in ipairs({ "red", "blue" }) do
+        local a = AEM_LogBoard.active[side]
+        if a and a.sling then
+            local ok, err = pcall(logWatchCrate, side, a)
+            if not ok then env.info("AEM Commander: crate watcher error: " .. tostring(err)) end
+        end
+    end
+end, {}, 5, 2)
 
 -- Watchdog: the pilot died or the time ran out
 SCHEDULER:New(nil, function()

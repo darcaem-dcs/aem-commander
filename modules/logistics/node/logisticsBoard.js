@@ -83,7 +83,22 @@ class LogisticsBoard {
         this.reset();
     }
 
+    /** Settings injected in the mission (reported by Lua): which transports exist and the crate weight. */
+    configure(o = {}) {
+        this.allow = { troops: o.troops !== false, cargo: o.cargo !== false };
+        const min = Number(o.minKg) > 0 ? Number(o.minKg) : 400;
+        const max = Number(o.maxKg) > 0 ? Number(o.maxKg) : 1000;
+        this.kg = { min: Math.min(min, max), max: Math.max(min, max) };
+        for (const m of this.missions.values()) {
+            if (m.state === 'OPEN' && !this._allowed(m.type)) this._close(m, 'EXPIRED', Date.now(), 'disabled');
+        }
+    }
+
+    _allowed(type) { return type === 'CARGO' ? this.allow.cargo : this.allow.troops; }
+
     reset() {
+        this.allow = { troops: true, cargo: true };
+        this.kg = { min: 400, max: 1000 };
         this.missions = new Map();
         this.seq = 0;
         this.nextAt = {};          // side -> timestamp of the next routine mission
@@ -165,7 +180,7 @@ class LogisticsBoard {
         // 1. demand: low / critical bases, most urgent first (ignores the routine cooldown and may exceed maxActive a bit)
         if (live.length < c.maxActive + c.demandExtra) {
             const demand = free.filter(n => n.level !== 'ok').sort((a, b) => this.L.pctOf(a) - this.L.pctOf(b));
-            if (demand.length && this._createCargo(side, demand[0], nodes, this.L.cfg.deliveryPct, now)) return;
+            if (this._allowed('CARGO') && demand.length && this._createCargo(side, demand[0], nodes, this.L.cfg.deliveryPct, now)) return;
         }
 
         // 2. routine: one at a time, random wait, random type
@@ -180,7 +195,7 @@ class LogisticsBoard {
 
     // Weighted random permutation of the enabled types
     _typeOrder() {
-        const pool = Object.entries(this.cfg.types).filter(([t, w]) => TYPES[t] && w > 0);
+        const pool = Object.entries(this.cfg.types).filter(([t, w]) => TYPES[t] && w > 0 && this._allowed(t));
         const out = [];
         while (pool.length) {
             let roll = this.h.rng() * pool.reduce((a, [, w]) => a + w, 0), idx = pool.length - 1;
@@ -259,6 +274,12 @@ class LogisticsBoard {
             openMs: T.openMs || c.openMs, activeMs: this._activeMs(type, dest, distKm(origin, dest))
         };
         m.reward = this._rewardText(m);
+        if (type === 'CARGO') {
+            // triangular distribution: mid weights are more common than the extremes
+            const r = (this.h.rng() + this.h.rng()) / 2;
+            m.massKg = Math.round(this.kg.min + r * (this.kg.max - this.kg.min));
+            m.reward = `${m.massKg} kg, ${m.reward}`;
+        }
         this.missions.set(m.id, m);
         this.h.ui(`New ${T.title.toLowerCase()} mission (${side}): ${m.origin.name} -> ${m.dest.name} (${m.reward}).`, 'info');
         return m;
@@ -271,7 +292,7 @@ class LogisticsBoard {
         this.sig[side] = sig;
         this.h.send(side, open.map(m => ({
             id: m.id, type: m.type, title: TYPES[m.type].title, reward: m.reward, origin: m.origin, dest: m.dest,
-            amount: m.amountPct, distance_km: m.distKm,
+            amount: m.amountPct, distance_km: m.distKm, mass_kg: m.massKg,
             active_minutes: Math.round(m.activeMs / 60000)
         })));
     }

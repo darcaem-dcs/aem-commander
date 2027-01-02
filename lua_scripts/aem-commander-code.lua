@@ -711,6 +711,7 @@ function AEM_DeathHandler:onEvent(event)
         end)
 
         if targetGroupName and AEM_IntruderNames[targetGroupName] then return end
+        if targetUnitName and string.find(targetUnitName, "^AEM_CARGO_") then return end   -- logistics crates
 
         if targetUnitName and coalStr then
             env.info("AEM Commander: unit destroyed -> " .. tostring(targetUnitName))

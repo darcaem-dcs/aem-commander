@@ -13,7 +13,20 @@ module.exports = ctx => {
 
     return {
         service: manager,     // used by the commander
-        inject: () => ({ luaFiles: [{ name: 'aem-mod-logistics.lua', content: fs.readFileSync(path.join(ctx.dir, 'lua', 'logistics.lua'), 'utf8') }] }),
+        inject: (s = {}) => ({
+            values: `
+-- Logistics (player transport missions)
+LOG_TROOPS_ENABLED = ${s.logTroops !== false}
+LOG_CARGO_ENABLED = ${s.logCargo !== false}
+LOG_CARGO_MIN_KG = ${Number(s.logMinKg) || 400}
+LOG_CARGO_MAX_KG = ${Number(s.logMaxKg) || 1000}
+`,
+            luaFiles: [{ name: 'aem-mod-logistics.lua', content: fs.readFileSync(path.join(ctx.dir, 'lua', 'logistics.lua'), 'utf8') }]
+        }),
+        readSettings(lua) {
+            const get = k => { const m = lua.match(new RegExp(`${k}\\s*=\\s*(true|false|\\d+)`)); return m ? JSON.parse(m[1]) : null; };
+            return { logTroops: get('LOG_TROOPS_ENABLED'), logCargo: get('LOG_CARGO_ENABLED'), logMinKg: get('LOG_CARGO_MIN_KG'), logMaxKg: get('LOG_CARGO_MAX_KG') };
+        },
         loadState: saved => manager.loadSaved(saved),
         reset() { manager.reset(); board.reset(); },
         onTick(now) {
@@ -25,6 +38,7 @@ module.exports = ctx => {
         onOrdersSent: (side, actions) => manager.noteOrders(side, actions),
         onDcsEvent(side, ev) {
             switch (ev.type) {
+                case 'logistics_config': board.configure(ev); break;
                 case 'logistics_delivered':
                     if (ev.missionId) board.onDelivered(side, ev);                              // the pilot, F10 board
                     else if (manager.deliver(side, ev.airbase)) board.supersede(side, ev.airbase);  // AI transport
